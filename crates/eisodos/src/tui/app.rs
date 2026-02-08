@@ -8,8 +8,39 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::prelude::*;
 use ratatui::widgets::ListState;
 use std::collections::HashSet;
+use std::fmt;
 use std::io;
 use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    TitleAsc,
+    TitleDesc,
+    YearAsc,
+    YearDesc,
+}
+
+impl SortOrder {
+    pub fn next(self) -> Self {
+        match self {
+            SortOrder::TitleAsc => SortOrder::TitleDesc,
+            SortOrder::TitleDesc => SortOrder::YearAsc,
+            SortOrder::YearAsc => SortOrder::YearDesc,
+            SortOrder::YearDesc => SortOrder::TitleAsc,
+        }
+    }
+}
+
+impl fmt::Display for SortOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SortOrder::TitleAsc => write!(f, "A-Z"),
+            SortOrder::TitleDesc => write!(f, "Z-A"),
+            SortOrder::YearAsc => write!(f, "Year ↑"),
+            SortOrder::YearDesc => write!(f, "Year ↓"),
+        }
+    }
+}
 
 pub struct App {
     pub(super) games: Vec<Game>,
@@ -22,6 +53,7 @@ pub struct App {
     pub(super) should_quit: bool,
     pub(super) needs_redraw: bool,
     pub(super) message: Option<String>,
+    pub(super) sort_order: SortOrder,
     pub(super) list_state: ListState,
     matcher: Matcher,
 }
@@ -61,16 +93,9 @@ impl App {
         let cache_manager = CacheManager::new(&config);
         let cached_set = cache_manager.list_cached_ids()?;
 
-        let filtered: Vec<(usize, u32)> = (0..games.len()).map(|i| (i, 0)).collect();
-
-        let mut list_state = ListState::default();
-        if !filtered.is_empty() {
-            list_state.select(Some(0));
-        }
-
-        Ok(Self {
+        let mut app = Self {
             games,
-            filtered,
+            filtered: Vec::new(),
             selected: 0,
             search_query: String::new(),
             cached_set,
@@ -79,9 +104,12 @@ impl App {
             should_quit: false,
             needs_redraw: false,
             message,
-            list_state,
+            sort_order: SortOrder::TitleAsc,
+            list_state: ListState::default(),
             matcher: Matcher::new(Config::DEFAULT),
-        })
+        };
+        app.filter_games();
+        Ok(app)
     }
 
     pub fn run<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<()>
@@ -126,7 +154,7 @@ impl App {
                 Normalization::Smart,
             );
 
-            let mut results: Vec<(usize, u32)> = self
+            let results: Vec<(usize, u32)> = self
                 .games
                 .iter()
                 .enumerate()
@@ -139,10 +167,10 @@ impl App {
                 })
                 .collect();
 
-            results.sort_by(|a, b| b.1.cmp(&a.1));
             self.filtered = results;
         }
 
+        self.apply_sort();
         self.selected = 0;
 
         self.list_state.select(if self.filtered.is_empty() {
@@ -150,6 +178,55 @@ impl App {
         } else {
             Some(0)
         });
+    }
+
+    pub fn cycle_sort(&mut self) {
+        self.sort_order = self.sort_order.next();
+        self.apply_sort();
+        self.selected = 0;
+        self.list_state.select(if self.filtered.is_empty() {
+            None
+        } else {
+            Some(0)
+        });
+    }
+
+    fn apply_sort(&mut self) {
+        let games = &self.games;
+        match self.sort_order {
+            SortOrder::TitleAsc => {
+                self.filtered.sort_by(|a, b| {
+                    let ga = &games[a.0];
+                    let gb = &games[b.0];
+                    let ta = ga.sort_title.as_deref().unwrap_or(&ga.title);
+                    let tb = gb.sort_title.as_deref().unwrap_or(&gb.title);
+                    ta.to_ascii_lowercase().cmp(&tb.to_ascii_lowercase())
+                });
+            }
+            SortOrder::TitleDesc => {
+                self.filtered.sort_by(|a, b| {
+                    let ga = &games[a.0];
+                    let gb = &games[b.0];
+                    let ta = ga.sort_title.as_deref().unwrap_or(&ga.title);
+                    let tb = gb.sort_title.as_deref().unwrap_or(&gb.title);
+                    tb.to_ascii_lowercase().cmp(&ta.to_ascii_lowercase())
+                });
+            }
+            SortOrder::YearAsc => {
+                self.filtered.sort_by(|a, b| {
+                    let ya = games[a.0].year().unwrap_or("9999");
+                    let yb = games[b.0].year().unwrap_or("9999");
+                    ya.cmp(yb)
+                });
+            }
+            SortOrder::YearDesc => {
+                self.filtered.sort_by(|a, b| {
+                    let ya = games[a.0].year().unwrap_or("0000");
+                    let yb = games[b.0].year().unwrap_or("0000");
+                    yb.cmp(ya)
+                });
+            }
+        }
     }
 
     pub fn selected_game(&self) -> Option<&Game> {

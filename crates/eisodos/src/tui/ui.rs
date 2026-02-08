@@ -69,11 +69,11 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!("Games ({})", app.filtered.len())),
-        )
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            "Games ({}) — Sort: {}",
+            app.filtered.len(),
+            app.sort_order
+        )))
         .highlight_style(
             Style::default()
                 .fg(Color::Yellow)
@@ -152,7 +152,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         "No DOSBox found".to_string()
     };
 
-    let keybindings = "Enter: Launch | Del: Delete cache | Ctrl+Q: Quit | Esc: Clear search";
+    let keybindings = "Enter: Launch | Tab: Sort | Del: Delete cache | Ctrl+Q: Quit";
 
     let left_span = Span::styled(dosbox_info, Style::default().fg(Color::Cyan));
     let right_span = Span::styled(keybindings, Style::default().fg(Color::DarkGray));

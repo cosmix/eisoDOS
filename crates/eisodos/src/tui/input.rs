@@ -65,6 +65,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Ok(false)
         }
 
+        KeyCode::Tab => {
+            app.cycle_sort();
+            Ok(false)
+        }
+
         KeyCode::Delete => {
             app.delete_cached()?;
             Ok(false)
