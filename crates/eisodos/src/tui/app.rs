@@ -60,6 +60,7 @@ pub struct App {
     pub(super) needs_redraw: bool,
     pub(super) message: Option<String>,
     pub(super) sort_order: SortOrder,
+    pub(super) show_cached_only: bool,
     pub(super) list_state: ListState,
     matcher: Matcher,
 }
@@ -111,6 +112,7 @@ impl App {
             needs_redraw: false,
             message,
             sort_order: SortOrder::TitleAsc,
+            show_cached_only: false,
             list_state: ListState::default(),
             matcher: Matcher::new(Config::DEFAULT),
         };
@@ -176,6 +178,11 @@ impl App {
             self.filtered = results;
         }
 
+        if self.show_cached_only {
+            self.filtered
+                .retain(|(idx, _)| self.cached_set.contains(&self.games[*idx].id));
+        }
+
         self.apply_sort();
         self.selected = 0;
 
@@ -184,6 +191,11 @@ impl App {
         } else {
             Some(0)
         });
+    }
+
+    pub fn toggle_cached_filter(&mut self) {
+        self.show_cached_only = !self.show_cached_only;
+        self.filter_games();
     }
 
     pub fn cycle_sort(&mut self) {

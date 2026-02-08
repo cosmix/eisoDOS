@@ -75,6 +75,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Ok(false)
         }
 
+        KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.toggle_cached_filter();
+            Ok(false)
+        }
+
         KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.delete_cached()?;
             Ok(false)
