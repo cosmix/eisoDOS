@@ -18,6 +18,8 @@ pub enum SortOrder {
     TitleDesc,
     YearAsc,
     YearDesc,
+    RatingDesc,
+    RatingAsc,
 }
 
 impl SortOrder {
@@ -26,7 +28,9 @@ impl SortOrder {
             SortOrder::TitleAsc => SortOrder::TitleDesc,
             SortOrder::TitleDesc => SortOrder::YearAsc,
             SortOrder::YearAsc => SortOrder::YearDesc,
-            SortOrder::YearDesc => SortOrder::TitleAsc,
+            SortOrder::YearDesc => SortOrder::RatingDesc,
+            SortOrder::RatingDesc => SortOrder::RatingAsc,
+            SortOrder::RatingAsc => SortOrder::TitleAsc,
         }
     }
 }
@@ -38,6 +42,8 @@ impl fmt::Display for SortOrder {
             SortOrder::TitleDesc => write!(f, "Z-A"),
             SortOrder::YearAsc => write!(f, "Year ↑"),
             SortOrder::YearDesc => write!(f, "Year ↓"),
+            SortOrder::RatingDesc => write!(f, "Rating ↓"),
+            SortOrder::RatingAsc => write!(f, "Rating ↑"),
         }
     }
 }
@@ -196,20 +202,18 @@ impl App {
         match self.sort_order {
             SortOrder::TitleAsc => {
                 self.filtered.sort_by(|a, b| {
-                    let ga = &games[a.0];
-                    let gb = &games[b.0];
-                    let ta = ga.sort_title.as_deref().unwrap_or(&ga.title);
-                    let tb = gb.sort_title.as_deref().unwrap_or(&gb.title);
-                    ta.to_ascii_lowercase().cmp(&tb.to_ascii_lowercase())
+                    games[a.0]
+                        .title
+                        .to_lowercase()
+                        .cmp(&games[b.0].title.to_lowercase())
                 });
             }
             SortOrder::TitleDesc => {
                 self.filtered.sort_by(|a, b| {
-                    let ga = &games[a.0];
-                    let gb = &games[b.0];
-                    let ta = ga.sort_title.as_deref().unwrap_or(&ga.title);
-                    let tb = gb.sort_title.as_deref().unwrap_or(&gb.title);
-                    tb.to_ascii_lowercase().cmp(&ta.to_ascii_lowercase())
+                    games[b.0]
+                        .title
+                        .to_lowercase()
+                        .cmp(&games[a.0].title.to_lowercase())
                 });
             }
             SortOrder::YearAsc => {
@@ -224,6 +228,20 @@ impl App {
                     let ya = games[a.0].year().unwrap_or("0000");
                     let yb = games[b.0].year().unwrap_or("0000");
                     yb.cmp(ya)
+                });
+            }
+            SortOrder::RatingDesc => {
+                self.filtered.sort_by(|a, b| {
+                    let ra = games[a.0].rating.unwrap_or(0.0);
+                    let rb = games[b.0].rating.unwrap_or(0.0);
+                    rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+            SortOrder::RatingAsc => {
+                self.filtered.sort_by(|a, b| {
+                    let ra = games[a.0].rating.unwrap_or(0.0);
+                    let rb = games[b.0].rating.unwrap_or(0.0);
+                    ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
                 });
             }
         }
