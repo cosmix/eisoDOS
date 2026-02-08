@@ -24,6 +24,10 @@ fn find_conf_file(dir: &Path) -> Result<PathBuf, EisodosError> {
     for entry in fs::read_dir(dir).map_err(EisodosError::Io)? {
         let entry = entry.map_err(EisodosError::Io)?;
         let path = entry.path();
+        // Skip our own adapted conf to always read the original
+        if path.file_name().and_then(|n| n.to_str()) == Some("dosbox_adapted.conf") {
+            continue;
+        }
         if path
             .extension()
             .and_then(|s| s.to_str())
@@ -46,12 +50,40 @@ fn rewrite_paths(
 ) -> String {
     let mut result = String::new();
     let mut in_autoexec = false;
+    let mut in_midi = false;
+    let mut midi_has_mt32_romdir = false;
 
     for line in content.lines() {
         let trimmed = line.trim();
 
         if trimmed.starts_with('[') {
+            // Inject mt32.romdir before leaving [midi] section if not already present.
+            // DOSBox-X reads mt32.romdir from [midi], while DOSBox-Staging uses
+            // a separate [mt32] section. Injecting here ensures DOSBox-X compatibility.
+            if let (true, Some(rom_dir)) = (in_midi, mt32_rom_dir) {
+                if !midi_has_mt32_romdir {
+                    result.push_str(&format!(
+                        "mt32.romdir={}\n",
+                        rom_dir.to_string_lossy()
+                    ));
+                }
+            }
+
             in_autoexec = trimmed.eq_ignore_ascii_case("[autoexec]");
+            in_midi = trimmed.eq_ignore_ascii_case("[midi]");
+            if in_midi {
+                midi_has_mt32_romdir = false;
+            }
+        }
+
+        // Track whether mt32.romdir already exists in [midi]
+        if in_midi && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.is_empty()
+        {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("mt32.romdir") {
+                    midi_has_mt32_romdir = true;
+                }
+            }
         }
 
         let rewritten = if in_autoexec {
@@ -69,16 +101,18 @@ fn rewrite_paths(
     result
 }
 
-/// Rewrite MT-32 related config lines to point at the user's ROM directory.
+/// Rewrite MT-32 romdir lines to point at the user's ROM directory.
+///
+/// Only rewrites romdir keys. Soundfont and mididevice are left untouched —
+/// soundfont is for FluidSynth (not MT-32 ROMs), and mididevice is a per-game
+/// setting that should not be overridden globally.
 ///
 /// Handles these keys across DOSBox variants:
-///   DOSBox-X:       mt32.romdir=, fluid.soundfont= (under [midi])
-///   DOSBox Staging: romdir=       (under [mt32]), soundfont= (under [fluidsynth])
-///   DOSBox ECE:     mt32.romdir=, fluid.soundfont= (under [midi])
+///   DOSBox-X / ECE: mt32.romdir= (under [midi])
+///   DOSBox Staging:  romdir=      (under [mt32])
 fn rewrite_mt32_line(line: &str, rom_dir: &Path) -> String {
     let trimmed = line.trim();
 
-    // Skip comments and section headers
     if trimmed.starts_with('#') || trimmed.starts_with('[') || trimmed.is_empty() {
         return line.to_string();
     }
@@ -88,17 +122,10 @@ fn rewrite_mt32_line(line: &str, rom_dir: &Path) -> String {
     };
 
     let key_lower = key.trim().to_lowercase();
-    let rom_dir_str = rom_dir.to_string_lossy();
 
     match key_lower.as_str() {
-        // romdir keys: point directly at the ROM directory
         "mt32.romdir" | "romdir" => {
-            format!("{}={}", key.trim(), rom_dir_str)
-        }
-        // soundfont keys: point at SoundCanvas.sf2 within the ROM directory
-        "soundfont" | "fluid.soundfont" => {
-            let sf_path = rom_dir.join("SoundCanvas.sf2");
-            format!("{}={}", key.trim(), sf_path.to_string_lossy())
+            format!("{}={}", key.trim(), rom_dir.to_string_lossy())
         }
         _ => line.to_string(),
     }
@@ -403,20 +430,28 @@ cd kyracd
     }
 
     #[test]
-    fn test_mt32_soundfont_rewrite() {
+    fn test_mt32_soundfont_lines_left_alone() {
         let rom_dir = Path::new("/home/user/roms/mt32");
 
+        // Soundfont lines should NOT be rewritten — mt32_rom_dir is for ROMs, not soundfonts
         let output = rewrite_mt32_line("soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
-        assert_eq!(
-            output,
-            "soundfont=/home/user/roms/mt32/SoundCanvas.sf2"
-        );
+        assert_eq!(output, "soundfont=.\\mt32\\SoundCanvas.sf2");
 
-        let output = rewrite_mt32_line("fluid.soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
-        assert_eq!(
-            output,
-            "fluid.soundfont=/home/user/roms/mt32/SoundCanvas.sf2"
-        );
+        let output =
+            rewrite_mt32_line("fluid.soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
+        assert_eq!(output, "fluid.soundfont=.\\mt32\\SoundCanvas.sf2");
+    }
+
+    #[test]
+    fn test_mt32_mididevice_left_alone() {
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        // mididevice is a per-game setting, should not be overridden
+        let output = rewrite_mt32_line("mididevice=auto", rom_dir);
+        assert_eq!(output, "mididevice=auto");
+
+        let output = rewrite_mt32_line("mididevice=mt32", rom_dir);
+        assert_eq!(output, "mididevice=mt32");
     }
 
     #[test]
@@ -425,7 +460,8 @@ cd kyracd
         let cached_dir = Path::new("/cached/dir");
         let rom_dir = Path::new("/home/user/roms/mt32");
 
-        // DOSBox Staging style conf
+        // DOSBox Staging style conf — [midi] has no mt32 keys,
+        // they live in separate [fluidsynth] and [mt32] sections.
         let input = r#"[midi]
 mididevice=auto
 
@@ -442,13 +478,48 @@ c:
 
         let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
 
-        assert!(output.contains("soundfont=/home/user/roms/mt32/SoundCanvas.sf2"));
+        // mididevice should be left as-is (per-game setting)
+        assert!(output.contains("mididevice=auto"));
+        // Staging [mt32] romdir should be rewritten
         assert!(output.contains("romdir=/home/user/roms/mt32"));
+        // Soundfont lines should be left alone
+        assert!(output.contains("soundfont=.\\mt32\\SoundCanvas.sf2"));
+        // DOSBox-X compatible mt32.romdir should be injected into [midi]
+        assert!(output.contains("mt32.romdir=/home/user/roms/mt32"));
         // autoexec paths should still be rewritten normally
         assert!(output.contains(&format!(
             "mount c {}",
             cached_dir.join("eXoDOS/dune").display()
         )));
+    }
+
+    #[test]
+    fn test_mt32_injection_skipped_when_key_exists_in_midi() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        // DOSBox-ECE style: mt32.romdir already in [midi]
+        let input = r#"[midi]
+mididevice=mt32
+fluid.soundfont=.\mt32\SoundCanvas.sf2
+mt32.romdir=.\mt32
+
+[autoexec]
+@mount c .\eXoDOS\game
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+
+        // mt32.romdir should be rewritten in place, not duplicated
+        let romdir_count = output.matches("mt32.romdir=").count();
+        assert_eq!(romdir_count, 1, "mt32.romdir should appear exactly once");
+        assert!(output.contains("mt32.romdir=/home/user/roms/mt32"));
+        // mididevice should be left as-is
+        assert!(output.contains("mididevice=mt32"));
+        // soundfont should be left untouched
+        assert!(output.contains("fluid.soundfont=.\\mt32\\SoundCanvas.sf2"));
     }
 
     #[test]
@@ -469,7 +540,8 @@ c:
 
         let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
 
-        assert!(output.contains("fluid.soundfont=/home/user/roms/mt32/SoundCanvas.sf2"));
+        // soundfont left alone, romdir rewritten
+        assert!(output.contains("fluid.soundfont=.\\mt32\\SoundCanvas.sf2"));
         assert!(output.contains("mt32.romdir=/home/user/roms/mt32"));
     }
 

@@ -203,7 +203,7 @@ fn extract_zips_single(zip_path: &Path, dest: &Path) -> Result<(), EisodosError>
     let mut archive = ZipArchive::new(file)
         .map_err(|e| EisodosError::Runner(format!("Failed to open zip archive: {}", e)))?;
 
-    const MAX_ZIP_SIZE: u64 = 500 * 1024 * 1024; // 500MB
+    const MAX_ZIP_SIZE: u64 = 2 * 1024 * 1024 * 1024; // 2GB
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| {
