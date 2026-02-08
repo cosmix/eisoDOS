@@ -168,7 +168,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let keybindings =
-        "Enter: Launch | Tab: Sort | Ctrl+F: Cached | Del: Delete | Ctrl+,: Settings | Ctrl+Q: Quit";
+        "Enter: Launch | Tab: Sort | Ctrl+F: Cached | Del: Delete | F2: Settings | Ctrl+Q: Quit";
 
     let left_span = Span::styled(dosbox_info, Style::default().fg(Color::Cyan));
     let right_span = Span::styled(keybindings, Style::default().fg(Color::DarkGray));

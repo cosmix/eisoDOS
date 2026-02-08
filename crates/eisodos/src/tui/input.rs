@@ -82,7 +82,7 @@ fn handle_main_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Ok(false)
         }
 
-        KeyCode::Char(',') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::F(2) => {
             app.open_settings();
             Ok(false)
         }
