@@ -336,6 +336,7 @@ mod tests {
             index_path: temp_cache.path().join("index.bin"),
             preferred_dosbox: None,
             games_root: None,
+            mt32_rom_dir: None,
         };
 
         let game = Game {

@@ -1,9 +1,16 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::app::App;
+use super::app::{App, Screen};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
+    match app.screen {
+        Screen::Main => handle_main_key(app, key),
+        Screen::Settings => super::settings::handle_settings_key(app, key),
+    }
+}
+
+fn handle_main_key(app: &mut App, key: KeyEvent) -> Result<bool> {
     match key.code {
         KeyCode::Esc => {
             if !app.search_query.is_empty() {
@@ -72,6 +79,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Delete => {
             app.delete_cached()?;
+            Ok(false)
+        }
+
+        KeyCode::Char(',') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.open_settings();
             Ok(false)
         }
 

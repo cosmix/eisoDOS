@@ -1,7 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use eisodos_core::catalog::{self, Game, GameIndex};
-use eisodos_core::resolver::{resolve, ResolvedDosbox};
+use eisodos_core::resolver::{self, resolve, ResolvedDosbox};
 use eisodos_core::{cache::CacheManager, runner, EisodosConfig};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -10,7 +10,14 @@ use ratatui::widgets::ListState;
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Screen {
+    Main,
+    Settings,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
@@ -48,6 +55,40 @@ impl fmt::Display for SortOrder {
     }
 }
 
+pub(super) const SETTINGS_FIELD_COUNT: usize = 4;
+
+pub(super) struct SettingsForm {
+    pub fields: [String; SETTINGS_FIELD_COUNT],
+    pub focused: usize,
+    pub cursor_pos: usize,
+    /// (display label, config value) for each detected DOSBox
+    pub detected_dosbox: Vec<(String, String)>,
+    pub dosbox_picking: bool,
+    pub dosbox_pick_index: usize,
+}
+
+impl SettingsForm {
+    pub fn field_label(index: usize) -> &'static str {
+        match index {
+            0 => "Source Path",
+            1 => "Games Root (optional)",
+            2 => "Preferred DOSBox",
+            3 => "MT-32 ROM Dir (optional)",
+            _ => "",
+        }
+    }
+
+    pub fn field_placeholder(index: usize) -> &'static str {
+        match index {
+            0 => "/path/to/eXoDOS",
+            1 => "leave empty to auto-detect from source path",
+            2 => "auto-detect (or type dosbox-x, staging, dosbox)",
+            3 => "/path/to/mt32/roms",
+            _ => "",
+        }
+    }
+}
+
 pub struct App {
     pub(super) games: Vec<Game>,
     pub(super) filtered: Vec<(usize, u32)>,
@@ -62,46 +103,21 @@ pub struct App {
     pub(super) sort_order: SortOrder,
     pub(super) show_cached_only: bool,
     pub(super) list_state: ListState,
+    pub(super) screen: Screen,
+    pub(super) settings_form: Option<SettingsForm>,
     matcher: Matcher,
 }
 
 impl App {
     pub fn new(config: EisodosConfig) -> Result<Self> {
-        let (games, message) = if config.source_path.as_os_str().is_empty() {
-            (
-                Vec::new(),
-                Some(format!(
-                    "source_path not configured. Edit: {}",
-                    EisodosConfig::config_path().display()
-                )),
-            )
-        } else {
-            match catalog::resolve_xml_path(&config.source_path, &config.cache_dir) {
-                Ok(xml_path) => match GameIndex::load_or_build(&xml_path, &config.index_path) {
-                    Ok(index) => {
-                        let games = index.into_games();
-                        let msg = if games.is_empty() {
-                            Some(
-                                "No games found. Check your source path configuration.".to_string(),
-                            )
-                        } else {
-                            None
-                        };
-                        (games, msg)
-                    }
-                    Err(e) => (Vec::new(), Some(format!("Failed to load games: {}", e))),
-                },
-                Err(e) => (Vec::new(), Some(format!("XML catalog: {}", e))),
-            }
-        };
+        let first_run = config.source_path.as_os_str().is_empty();
 
         let dosbox = resolve(&config);
-
         let cache_manager = CacheManager::new(&config);
         let cached_set = cache_manager.list_cached_ids()?;
 
         let mut app = Self {
-            games,
+            games: Vec::new(),
             filtered: Vec::new(),
             selected: 0,
             search_query: String::new(),
@@ -110,13 +126,21 @@ impl App {
             dosbox,
             should_quit: false,
             needs_redraw: false,
-            message,
+            message: None,
             sort_order: SortOrder::TitleAsc,
             show_cached_only: false,
             list_state: ListState::default(),
+            screen: Screen::Main,
+            settings_form: None,
             matcher: Matcher::new(Config::DEFAULT),
         };
-        app.filter_games();
+
+        if first_run {
+            app.open_settings();
+        } else {
+            app.reload_games()?;
+        }
+
         Ok(app)
     }
 
@@ -333,6 +357,131 @@ impl App {
     pub fn refresh_cache_status(&mut self) -> Result<()> {
         let cache_manager = CacheManager::new(&self.config);
         self.cached_set = cache_manager.list_cached_ids()?;
+        Ok(())
+    }
+
+    pub fn open_settings(&mut self) {
+        let detected: Vec<(String, String)> = resolver::resolve_all(&self.config)
+            .iter()
+            .map(|db| {
+                let label = format!("{} ({})", db.variant, db.source);
+                let value = match db.variant {
+                    resolver::DosboxVariant::DosboxX => "dosbox-x".to_string(),
+                    resolver::DosboxVariant::Staging => "dosbox-staging".to_string(),
+                    resolver::DosboxVariant::Classic => "dosbox".to_string(),
+                };
+                (label, value)
+            })
+            .collect();
+
+        let fields = [
+            self.config.source_path.display().to_string(),
+            self.config
+                .games_root
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            self.config.preferred_dosbox.clone().unwrap_or_default(),
+            self.config
+                .mt32_rom_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        ];
+
+        let cursor_pos = fields[0].chars().count();
+
+        self.settings_form = Some(SettingsForm {
+            fields,
+            focused: 0,
+            cursor_pos,
+            detected_dosbox: detected,
+            dosbox_picking: false,
+            dosbox_pick_index: 0,
+        });
+        self.screen = Screen::Settings;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings_form = None;
+        self.screen = Screen::Main;
+        self.needs_redraw = true;
+    }
+
+    pub fn save_settings(&mut self) -> Result<()> {
+        let form = match &self.settings_form {
+            Some(f) => f,
+            None => return Ok(()),
+        };
+
+        if form.fields[0].trim().is_empty() {
+            self.message = Some("Source path cannot be empty.".to_string());
+            return Ok(());
+        }
+
+        let new_source = PathBuf::from(form.fields[0].trim());
+        let source_changed = self.config.source_path != new_source;
+
+        self.config.source_path = new_source;
+        self.config.games_root = if form.fields[1].trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(form.fields[1].trim()))
+        };
+        self.config.preferred_dosbox = if form.fields[2].trim().is_empty() {
+            None
+        } else {
+            Some(form.fields[2].trim().to_string())
+        };
+        self.config.mt32_rom_dir = if form.fields[3].trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(form.fields[3].trim()))
+        };
+
+        self.config.save().context("Failed to save config")?;
+
+        if source_changed || self.games.is_empty() {
+            self.reload_games()?;
+        }
+        self.dosbox = resolve(&self.config);
+
+        self.message = Some("Settings saved.".to_string());
+        self.close_settings();
+        Ok(())
+    }
+
+    pub fn reload_games(&mut self) -> Result<()> {
+        let (games, message) = if self.config.source_path.as_os_str().is_empty() {
+            (Vec::new(), Some("source_path not configured.".to_string()))
+        } else {
+            match catalog::resolve_xml_path(&self.config.source_path, &self.config.cache_dir) {
+                Ok(xml_path) => match GameIndex::load_or_build(&xml_path, &self.config.index_path)
+                {
+                    Ok(index) => {
+                        let games = index.into_games();
+                        let msg = if games.is_empty() {
+                            Some(
+                                "No games found. Check your source path configuration.".to_string(),
+                            )
+                        } else {
+                            None
+                        };
+                        (games, msg)
+                    }
+                    Err(e) => (Vec::new(), Some(format!("Failed to load games: {}", e))),
+                },
+                Err(e) => (Vec::new(), Some(format!("XML catalog: {}", e))),
+            }
+        };
+
+        self.games = games;
+        if let Some(msg) = message {
+            self.message = Some(msg);
+        }
+        self.dosbox = resolve(&self.config);
+        self.refresh_cache_status()?;
+        self.filter_games();
         Ok(())
     }
 

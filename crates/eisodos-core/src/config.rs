@@ -19,6 +19,11 @@ pub struct EisodosConfig {
     /// when source_path is a directory.
     #[serde(default)]
     pub games_root: Option<PathBuf>,
+    /// Directory containing MT-32 ROM files and SoundCanvas soundfont.
+    /// When set, dosbox conf files will have mt32.romdir / romdir / soundfont paths
+    /// rewritten to point here, enabling MT-32 sound in games.
+    #[serde(default)]
+    pub mt32_rom_dir: Option<PathBuf>,
 }
 
 impl Default for EisodosConfig {
@@ -46,6 +51,7 @@ impl Default for EisodosConfig {
             index_path,
             preferred_dosbox: None,
             games_root: None,
+            mt32_rom_dir: None,
         }
     }
 }
@@ -196,6 +202,7 @@ mod tests {
             index_path: index_path.clone(),
             preferred_dosbox: None,
             games_root: None,
+            mt32_rom_dir: None,
         };
 
         assert!(!cache_dir.exists());
@@ -219,6 +226,7 @@ mod tests {
             index_path: temp_dir.path().join("index.bin"),
             preferred_dosbox: None,
             games_root: Some(games_root.clone()),
+            mt32_rom_dir: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(games_root.as_path()));
@@ -235,6 +243,7 @@ mod tests {
             index_path: temp_dir.path().join("index.bin"),
             preferred_dosbox: None,
             games_root: None,
+            mt32_rom_dir: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(source.as_path()));
@@ -248,6 +257,7 @@ mod tests {
             index_path: PathBuf::from("/tmp/index.bin"),
             preferred_dosbox: None,
             games_root: None,
+            mt32_rom_dir: None,
         };
 
         assert!(config.resolved_games_root().is_none());

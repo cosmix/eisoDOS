@@ -3,15 +3,22 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
-use super::app::App;
+use super::app::{App, Screen};
 
-const LOGO: &str = r#"      _             _
+pub(super) const LOGO: &str = r#"      _             _
   ___(_)___  ___  __| | ___  ___
  / _ \ / __|/ _ \/ _` |/ _ \/ __|
 |  __/ \__ \ (_) | (_| | (_) \__ \
  \___|_|___/\___/ \__,_|\___/|___/"#;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    match app.screen {
+        Screen::Main => draw_main(f, app),
+        Screen::Settings => super::settings::draw_settings(f, app),
+    }
+}
+
+fn draw_main(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -28,7 +35,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     render_status_bar(f, app, chunks[3]);
 }
 
-fn render_logo(f: &mut Frame, area: Rect) {
+pub(super) fn render_logo(f: &mut Frame, area: Rect) {
     let logo = Paragraph::new(LOGO)
         .style(Style::default().fg(Color::Cyan))
         .alignment(Alignment::Center);
@@ -161,7 +168,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let keybindings =
-        "Enter: Launch | Tab: Sort | Ctrl+F: Cached | Del: Delete cache | Ctrl+Q: Quit";
+        "Enter: Launch | Tab: Sort | Ctrl+F: Cached | Del: Delete | Ctrl+,: Settings | Ctrl+Q: Quit";
 
     let left_span = Span::styled(dosbox_info, Style::default().fg(Color::Cyan));
     let right_span = Span::styled(keybindings, Style::default().fg(Color::DarkGray));

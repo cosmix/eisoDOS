@@ -11,6 +11,7 @@ use std::panic;
 
 mod app;
 mod input;
+mod settings;
 mod ui;
 
 use app::App;

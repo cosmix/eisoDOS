@@ -140,6 +140,7 @@ mod tests {
             index_path,
             preferred_dosbox: None,
             games_root: None,
+            mt32_rom_dir: None,
         }
     }
 

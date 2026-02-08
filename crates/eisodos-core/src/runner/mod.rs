@@ -27,7 +27,11 @@ pub fn run_game(
     let game_source_dir = games_root.join(&root_folder_normalized);
 
     tracing::info!("Adapting DOSBox configuration");
-    let conf_path = dosbox_conf::adapt_conf(&game_source_dir, &cached_dir)?;
+    let conf_path = dosbox_conf::adapt_conf(
+        &game_source_dir,
+        &cached_dir,
+        config.mt32_rom_dir.as_deref(),
+    )?;
 
     tracing::info!("Launching {} for '{}'", dosbox.variant, game.title);
     let status = launch::launch(dosbox, &conf_path, &cached_dir)?;

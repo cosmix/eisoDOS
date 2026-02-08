@@ -3,12 +3,16 @@ use std::path::{Path, PathBuf};
 
 use crate::EisodosError;
 
-pub fn adapt_conf(game_dir: &Path, cached_dir: &Path) -> Result<PathBuf, EisodosError> {
+pub fn adapt_conf(
+    game_dir: &Path,
+    cached_dir: &Path,
+    mt32_rom_dir: Option<&Path>,
+) -> Result<PathBuf, EisodosError> {
     let conf_file = find_conf_file(cached_dir)?;
 
     let content = fs::read_to_string(&conf_file).map_err(EisodosError::Io)?;
 
-    let adapted = rewrite_paths(&content, game_dir, cached_dir);
+    let adapted = rewrite_paths(&content, game_dir, cached_dir, mt32_rom_dir);
 
     let output_path = cached_dir.join("dosbox_adapted.conf");
     fs::write(&output_path, adapted).map_err(EisodosError::Io)?;
@@ -34,7 +38,12 @@ fn find_conf_file(dir: &Path) -> Result<PathBuf, EisodosError> {
     ))
 }
 
-fn rewrite_paths(content: &str, game_dir: &Path, cached_dir: &Path) -> String {
+fn rewrite_paths(
+    content: &str,
+    game_dir: &Path,
+    cached_dir: &Path,
+    mt32_rom_dir: Option<&Path>,
+) -> String {
     let mut result = String::new();
     let mut in_autoexec = false;
 
@@ -47,6 +56,8 @@ fn rewrite_paths(content: &str, game_dir: &Path, cached_dir: &Path) -> String {
 
         let rewritten = if in_autoexec {
             rewrite_line(line, game_dir, cached_dir)
+        } else if let Some(rom_dir) = mt32_rom_dir {
+            rewrite_mt32_line(line, rom_dir)
         } else {
             line.to_string()
         };
@@ -56,6 +67,41 @@ fn rewrite_paths(content: &str, game_dir: &Path, cached_dir: &Path) -> String {
     }
 
     result
+}
+
+/// Rewrite MT-32 related config lines to point at the user's ROM directory.
+///
+/// Handles these keys across DOSBox variants:
+///   DOSBox-X:       mt32.romdir=, fluid.soundfont= (under [midi])
+///   DOSBox Staging: romdir=       (under [mt32]), soundfont= (under [fluidsynth])
+///   DOSBox ECE:     mt32.romdir=, fluid.soundfont= (under [midi])
+fn rewrite_mt32_line(line: &str, rom_dir: &Path) -> String {
+    let trimmed = line.trim();
+
+    // Skip comments and section headers
+    if trimmed.starts_with('#') || trimmed.starts_with('[') || trimmed.is_empty() {
+        return line.to_string();
+    }
+
+    let Some((key, _value)) = trimmed.split_once('=') else {
+        return line.to_string();
+    };
+
+    let key_lower = key.trim().to_lowercase();
+    let rom_dir_str = rom_dir.to_string_lossy();
+
+    match key_lower.as_str() {
+        // romdir keys: point directly at the ROM directory
+        "mt32.romdir" | "romdir" => {
+            format!("{}={}", key.trim(), rom_dir_str)
+        }
+        // soundfont keys: point at SoundCanvas.sf2 within the ROM directory
+        "soundfont" | "fluid.soundfont" => {
+            let sf_path = rom_dir.join("SoundCanvas.sf2");
+            format!("{}={}", key.trim(), sf_path.to_string_lossy())
+        }
+        _ => line.to_string(),
+    }
 }
 
 fn rewrite_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
@@ -185,7 +231,7 @@ game.exe
 exit
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir);
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
 
         assert!(output.contains(&format!(
             r#"MOUNT C "{}""#,
@@ -233,7 +279,7 @@ MOUNT D ".\game2"
 IMGMOUNT E ".\disc.iso" -t iso
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir);
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
 
         assert!(output.contains(&format!(
             r#"MOUNT C "{}""#,
@@ -290,7 +336,7 @@ exit
 
         fs::write(cached_dir.join("dosbox.conf"), conf_content).unwrap();
 
-        let result = adapt_conf(game_dir, cached_dir).unwrap();
+        let result = adapt_conf(game_dir, cached_dir, None).unwrap();
 
         assert_eq!(result, cached_dir.join("dosbox_adapted.conf"));
         assert!(result.exists());
@@ -314,7 +360,7 @@ imgmount d ".\eXoDOS\kyra1\cd\file.cue" -t cdrom
 c:
 cd kyracd
 "#;
-        let output = rewrite_paths(input, game_dir, cached_dir);
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
 
         assert!(output.contains(&format!(
             "mount c {}",
@@ -340,5 +386,149 @@ cd kyracd
             "Interior traversal should not resolve to /etc/passwd: {}",
             output
         );
+    }
+
+    #[test]
+    fn test_mt32_romdir_rewrite_dosbox_x() {
+        let rom_dir = Path::new("/home/user/roms/mt32");
+        let output = rewrite_mt32_line("mt32.romdir=.\\mt32", rom_dir);
+        assert_eq!(output, "mt32.romdir=/home/user/roms/mt32");
+    }
+
+    #[test]
+    fn test_mt32_romdir_rewrite_staging() {
+        let rom_dir = Path::new("/home/user/roms/mt32");
+        let output = rewrite_mt32_line("romdir=.\\mt32", rom_dir);
+        assert_eq!(output, "romdir=/home/user/roms/mt32");
+    }
+
+    #[test]
+    fn test_mt32_soundfont_rewrite() {
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        let output = rewrite_mt32_line("soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
+        assert_eq!(
+            output,
+            "soundfont=/home/user/roms/mt32/SoundCanvas.sf2"
+        );
+
+        let output = rewrite_mt32_line("fluid.soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
+        assert_eq!(
+            output,
+            "fluid.soundfont=/home/user/roms/mt32/SoundCanvas.sf2"
+        );
+    }
+
+    #[test]
+    fn test_mt32_full_conf_rewrite() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        // DOSBox Staging style conf
+        let input = r#"[midi]
+mididevice=auto
+
+[fluidsynth]
+soundfont=.\mt32\SoundCanvas.sf2
+
+[mt32]
+romdir=.\mt32
+
+[autoexec]
+@mount c .\eXoDOS\dune
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+
+        assert!(output.contains("soundfont=/home/user/roms/mt32/SoundCanvas.sf2"));
+        assert!(output.contains("romdir=/home/user/roms/mt32"));
+        // autoexec paths should still be rewritten normally
+        assert!(output.contains(&format!(
+            "mount c {}",
+            cached_dir.join("eXoDOS/dune").display()
+        )));
+    }
+
+    #[test]
+    fn test_mt32_ece_style_conf_rewrite() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        // DOSBox ECE style conf (keys under [midi])
+        let input = r#"[midi]
+fluid.soundfont=.\mt32\SoundCanvas.sf2
+mt32.romdir=.\mt32
+
+[autoexec]
+@mount c .\eXoDOS\game
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+
+        assert!(output.contains("fluid.soundfont=/home/user/roms/mt32/SoundCanvas.sf2"));
+        assert!(output.contains("mt32.romdir=/home/user/roms/mt32"));
+    }
+
+    #[test]
+    fn test_mt32_no_rewrite_without_rom_dir() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[midi]
+mt32.romdir=.\mt32
+
+[autoexec]
+@mount c .\eXoDOS\dune
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        // Without mt32_rom_dir, the mt32 line should stay unchanged
+        assert!(output.contains("mt32.romdir=.\\mt32"));
+    }
+
+    #[test]
+    fn test_mt32_comments_and_sections_preserved() {
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        assert_eq!(
+            rewrite_mt32_line("# mt32.romdir=something", rom_dir),
+            "# mt32.romdir=something"
+        );
+        assert_eq!(
+            rewrite_mt32_line("[mt32]", rom_dir),
+            "[mt32]"
+        );
+        assert_eq!(
+            rewrite_mt32_line("sbtype=sb16", rom_dir),
+            "sbtype=sb16"
+        );
+    }
+
+    #[test]
+    fn test_adapt_conf_with_mt32() {
+        let temp_game = TempDir::new().unwrap();
+        let temp_cache = TempDir::new().unwrap();
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        let cached_dir = temp_cache.path();
+
+        let conf_content = r#"[midi]
+mt32.romdir=.\mt32
+
+[autoexec]
+MOUNT C ".\game"
+"#;
+
+        fs::write(cached_dir.join("dosbox.conf"), conf_content).unwrap();
+
+        let result = adapt_conf(temp_game.path(), cached_dir, Some(rom_dir)).unwrap();
+        let adapted = fs::read_to_string(&result).unwrap();
+
+        assert!(adapted.contains("mt32.romdir=/home/user/roms/mt32"));
     }
 }
