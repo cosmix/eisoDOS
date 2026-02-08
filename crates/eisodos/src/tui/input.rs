@@ -1,0 +1,96 @@
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::app::App;
+
+pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
+    match key.code {
+        KeyCode::Esc => {
+            if !app.search_query.is_empty() {
+                app.search_query.clear();
+                app.filter_games();
+            }
+            app.message = None;
+            Ok(false)
+        }
+
+        KeyCode::Backspace => {
+            if !app.search_query.is_empty() {
+                app.search_query.pop();
+                app.filter_games();
+            }
+            Ok(false)
+        }
+
+        KeyCode::Enter => {
+            app.launch_selected()?;
+            Ok(false)
+        }
+
+        KeyCode::Up => {
+            if app.selected > 0 {
+                app.select(app.selected - 1);
+            }
+            Ok(false)
+        }
+
+        KeyCode::Down => {
+            if !app.filtered.is_empty() && app.selected < app.filtered.len() - 1 {
+                app.select(app.selected + 1);
+            }
+            Ok(false)
+        }
+
+        KeyCode::PageUp => {
+            app.select(app.selected.saturating_sub(20));
+            Ok(false)
+        }
+
+        KeyCode::PageDown => {
+            if !app.filtered.is_empty() {
+                app.select((app.selected + 20).min(app.filtered.len() - 1));
+            }
+            Ok(false)
+        }
+
+        KeyCode::Home => {
+            app.select(0);
+            Ok(false)
+        }
+
+        KeyCode::End => {
+            if !app.filtered.is_empty() {
+                app.select(app.filtered.len() - 1);
+            }
+            Ok(false)
+        }
+
+        KeyCode::Delete => {
+            app.delete_cached()?;
+            Ok(false)
+        }
+
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.delete_cached()?;
+            Ok(false)
+        }
+
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.should_quit = true;
+            Ok(true)
+        }
+
+        KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.should_quit = true;
+            Ok(true)
+        }
+
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.search_query.push(c);
+            app.filter_games();
+            Ok(false)
+        }
+
+        _ => Ok(false),
+    }
+}

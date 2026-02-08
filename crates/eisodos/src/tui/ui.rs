@@ -1,0 +1,180 @@
+use ratatui::{
+    prelude::*,
+    widgets::{Block, Borders, List, ListItem, Paragraph},
+};
+
+use super::app::App;
+
+const LOGO: &str = r#"      _             _
+  ___(_)___  ___  __| | ___  ___
+ / _ \ / __|/ _ \/ _` |/ _ \/ __|
+|  __/ \__ \ (_) | (_| | (_) \__ \
+ \___|_|___/\___/ \__,_|\___/|___/"#;
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(6),
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(f.area());
+
+    render_logo(f, chunks[0]);
+    render_search_bar(f, app, chunks[1]);
+    render_main_area(f, app, chunks[2]);
+    render_status_bar(f, app, chunks[3]);
+}
+
+fn render_logo(f: &mut Frame, area: Rect) {
+    let logo = Paragraph::new(LOGO)
+        .style(Style::default().fg(Color::Cyan))
+        .alignment(Alignment::Center);
+    f.render_widget(logo, area);
+}
+
+fn render_search_bar(f: &mut Frame, app: &App, area: Rect) {
+    let search_text = format!("{}|", app.search_query);
+    let paragraph =
+        Paragraph::new(search_text).block(Block::default().borders(Borders::ALL).title("Search"));
+    f.render_widget(paragraph, area);
+}
+
+fn render_main_area(f: &mut Frame, app: &mut App, area: Rect) {
+    let main_chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+        .split(area);
+
+    render_game_list(f, app, main_chunks[0]);
+    render_detail_panel(f, app, main_chunks[1]);
+}
+
+fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
+    let items: Vec<ListItem> = app
+        .filtered
+        .iter()
+        .map(|(game_idx, _)| {
+            let game = &app.games[*game_idx];
+            let cached_marker = if app.cached_set.contains(&game.id) {
+                "[C] "
+            } else {
+                "    "
+            };
+            let year = game
+                .release_date
+                .as_ref()
+                .and_then(|d| d.split('-').next())
+                .unwrap_or("Unknown");
+            ListItem::new(format!("{}{} ({})", cached_marker, game.title, year))
+        })
+        .collect();
+
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!("Games ({})", app.filtered.len())),
+        )
+        .highlight_style(
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("> ");
+
+    f.render_stateful_widget(list, area, &mut app.list_state);
+}
+
+fn render_detail_panel(f: &mut Frame, app: &App, area: Rect) {
+    let content = if let Some(game) = &app.detail_game {
+        format_game_details(game)
+    } else {
+        "No game selected".to_string()
+    };
+
+    let paragraph = Paragraph::new(content)
+        .block(Block::default().borders(Borders::ALL).title("Details"))
+        .wrap(ratatui::widgets::Wrap { trim: true });
+
+    f.render_widget(paragraph, area);
+}
+
+fn format_game_details(game: &eisodos_core::catalog::Game) -> String {
+    let mut details = Vec::new();
+
+    details.push(format!("Title: {}", game.title));
+
+    if let Some(dev) = &game.developer {
+        details.push(format!("Developer: {}", dev));
+    }
+
+    if let Some(pub_) = &game.publisher {
+        details.push(format!("Publisher: {}", pub_));
+    }
+
+    if let Some(genre) = &game.genre {
+        details.push(format!("Genre: {}", genre));
+    }
+
+    if let Some(date) = &game.release_date {
+        details.push(format!("Release Date: {}", date));
+    }
+
+    if let Some(rating) = game.rating {
+        details.push(format!("Rating: {:.1}/5.0", rating));
+    }
+
+    details.push(format!("Platform: {}", game.platform));
+
+    if game.completed {
+        details.push("Status: Completed".to_string());
+    }
+
+    if let Some(notes) = &game.notes {
+        if !notes.is_empty() {
+            details.push(String::new());
+            details.push("Notes:".to_string());
+            details.push(notes.clone());
+        }
+    }
+
+    details.join("\n")
+}
+
+fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
+    let dosbox_info = if let Some(ref dosbox) = app.dosbox {
+        let kind = if dosbox.launch_cmd.first().map(|s| s.as_str()) == Some("flatpak") {
+            "flatpak"
+        } else if dosbox.path.starts_with("/snap/") {
+            "snap"
+        } else {
+            "native"
+        };
+        format!("{} ({}, {})", dosbox.variant, kind, dosbox.path.display())
+    } else {
+        "No DOSBox found".to_string()
+    };
+
+    let keybindings = "Enter: Launch | Del: Delete cache | Ctrl+Q: Quit | Esc: Clear search";
+
+    let left_span = Span::styled(dosbox_info, Style::default().fg(Color::Cyan));
+    let right_span = Span::styled(keybindings, Style::default().fg(Color::DarkGray));
+
+    let status_text = if let Some(ref msg) = app.message {
+        vec![Line::from(vec![
+            left_span,
+            Span::raw(" | "),
+            Span::styled(msg.clone(), Style::default().fg(Color::Yellow)),
+            Span::raw(" | "),
+            right_span,
+        ])]
+    } else {
+        vec![Line::from(vec![left_span, Span::raw(" | "), right_span])]
+    };
+
+    let paragraph = Paragraph::new(status_text);
+    f.render_widget(paragraph, area);
+}

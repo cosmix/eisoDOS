@@ -1,0 +1,186 @@
+# Architecture
+
+> High-level component relationships, data flow, and module dependencies.
+> This file is append-only - agents add discoveries, never delete.
+
+(Add architecture diagrams and component relationships as you discover them)
+
+## Workspace Layout
+
+```text
+eisodos/
+├── Cargo.toml                    # Workspace root (members: eisodos-core, eisodos)
+├── crates/
+│   ├── eisodos-core/             # Library crate — all business logic
+│   │   └── src/
+│   │       ├── lib.rs            # Module declarations, EisodosError, re-exports
+│   │       ├── catalog/
+│   │       │   ├── mod.rs        # Re-exports Game
+│   │       │   ├── game.rs       # Game struct (all LaunchBox fields)
+│   │       │   ├── parser.rs     # quick-xml + serde XML parsing
+│   │       │   └── index.rs      # Cached index + nucleo fuzzy search
+│   │       ├── resolver/
+│   │       │   ├── mod.rs        # DosboxVariant, ResolvedDosbox, orchestration
+│   │       │   ├── native.rs     # PATH lookup
+│   │       │   ├── flatpak.rs    # flatpak detection
+│   │       │   ├── snap.rs       # snap detection
+│   │       │   └── macos.rs      # .app bundles, Homebrew (cfg macos)
+│   │       ├── runner/
+│   │       │   ├── mod.rs        # run_game lifecycle
+│   │       │   ├── copy.rs       # Copy/extract game to cache
+│   │       │   ├── dosbox_conf.rs # Adapt mount paths
+│   │       │   └── launch.rs     # Spawn DOSBox process
+│   │       ├── cache.rs          # CacheManager — list, remove, clear, sizes
+│   │       └── config.rs         # EisodosConfig — TOML, XDG paths
+│   └── eisodos/                  # Binary crate (CLI + TUI)
+│       └── src/
+│           ├── main.rs           # Clap dispatch: no subcommand → TUI
+│           ├── cli/              # Subcommand handlers
+│           └── tui/              # Ratatui TUI interface
+```
+
+## Data Flow
+
+1. User runs `eisodos` → main.rs loads config, dispatches to TUI or CLI handler
+2. Catalog: XML source → parser → Vec<Game> → GameIndex (bincode cached)
+3. Search: query → nucleo-matcher fuzzy match → ranked results
+4. Launch: resolve DOSBox → copy game to cache → adapt dosbox.conf paths → spawn DOSBox
+5. Cache: games stored at `<cache_dir>/games/<game_id>/`
+
+## Module Dependencies
+
+- `eisodos` (binary) depends on `eisodos-core` (library)
+- `catalog` depends on: quick-xml, serde, nucleo-matcher, bincode
+- `resolver` depends on: std::process (which, flatpak, snap commands)
+- `runner` depends on: catalog::Game, config, cache, resolver
+- `config` depends on: directories (XDG), toml, serde
+- `cache` depends on: config, walkdir
+
+## Crate Layout
+
+- Root: Cargo.toml workspace with resolver = 2
+- crates/eisodos-core: Library - catalog (parser, index, game), resolver (native, flatpak, snap, macos), runner (copy, dosbox_conf, launch), cache, config
+- crates/eisodos: Binary - cli (list, run, info, cache, config, scan, resolve), tui (app, input, ui), main.rs
+
+## Key Dependencies
+
+- quick-xml 0.39 (XML parsing), bincode 2 (index caching), nucleo-matcher 0.3 (fuzzy search)
+- ratatui 0.30 + crossterm 0.29 (TUI), clap 4 (CLI), thiserror 2 + anyhow 1 (errors)
+- zip 7.4 (game extraction), walkdir 2.5 (directory traversal), toml 0.9 (config)
+
+## Data Flow
+
+1. LaunchBox XML -> parser -> Vec<Game> -> GameIndex (cached as bincode)
+2. Config (TOML) -> EisodosConfig with XDG-compliant paths via directories crate
+3. Resolver discovers DOSBox installations via native/flatpak/snap/macos probes
+4. Runner: copy game to cache -> adapt dosbox.conf paths -> launch DOSBox process
+
+## eXoDOS Distribution Structure (from /mnt/exodos)
+
+The eXoDOS distribution has this layout:
+
+```
+<exodos_root>/
+  Content/
+    XODOSMetadata.zip     <- Contains xml/all/MS-DOS.xml (37MB LaunchBox catalog)
+    !DOSmetadata.zip      <- Contains eXo/eXoDOS/!dos/<game>/{dosbox.conf, *.bat}
+    LaunchBox.zip         <- LaunchBox app (Windows)
+  eXo/
+    eXoDOS/
+      <game>.zip files    <- Actual game data archives (7600+ games)
+    util/
+```
+
+### Key File Locations
+
+- **Game catalog XML**: Inside `Content/XODOSMetadata.zip` at `xml/all/MS-DOS.xml`
+- **Game metadata (dosbox.conf)**: Inside `Content/!DOSmetadata.zip` at `eXo/eXoDOS/!dos/<game_folder>/dosbox.conf`
+- **Game data zips**: At `eXo/eXoDOS/<game_name>.zip`
+
+### XML Structure
+
+The LaunchBox XML has <Game> entries with:
+
+- `<RootFolder>eXo\eXoDOS\!dos\captlsm</RootFolder>` (Windows backslash paths, relative to root)
+- `<ApplicationPath>eXo\eXoDOS\!dos\captlsm\Capitalism (1995).bat</ApplicationPath>`
+- `<ID>` is a UUID like `0a84694c-91f2-40bb-921f-c9f276fedb30`
+- Fields not in our parser: Rating (text), StarRatingFloat, CommunityStarRatingTotalVotes, DateAdded, DateModified, Source, Installed, ConfigurationPath, etc.
+
+### CRITICAL: source_path Inconsistency (Must Fix)
+
+Current code uses `source_path` for TWO incompatible purposes:
+
+1. **As XML file path**: `parse_launchbox_xml(&config.source_path)` in list/run/info/scan
+2. **As root directory**: `config.source_path.join("eXo/eXoDOS/!dos")` in runner/copy.rs
+
+The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already contains this path prefix. Fix: use `game.root_folder` directly instead of hardcoding.
+
+### Setup Steps Required
+
+1. Extract `Content/XODOSMetadata.zip` -> get `xml/all/MS-DOS.xml`
+2. Extract `Content/!DOSmetadata.zip` -> get game dosbox.conf files at `eXo/eXoDOS/!dos/`
+3. Game data zips at `eXo/eXoDOS/` are extracted on-demand by eisodos runner
+
+### Future Work: source_path Fix
+
+- Split into `xml_path` (path to MS-DOS.xml) and `games_root` (path to eXoDOS root)
+- OR: make `source_path` the eXoDOS root and auto-discover XML at known locations
+- Use `game.root_folder` from XML instead of hardcoding `eXo/eXoDOS/!dos`
+
+## eXoDOS v6 Game Data Structure
+
+### Directory Layout
+```
+<exodos_root>/
+  Content/
+    XODOSMetadata.zip           <- XML catalog at xml/all/MS-DOS.xml
+    !DOSmetadata.zip            <- Per-game metadata (dosbox.conf, .bat files)
+  eXo/
+    eXoDOS/
+      *.zip                     <- Individual game data archives
+```
+
+### Game Data Archives
+- Game data stored as `{bat_stem}.zip` (e.g., "Legend of Kyrandia Book 1 (1992).zip")
+- The `bat_stem` comes from `<ApplicationPath>` XML field: `eXo\eXoDOS\!dos\Legend of Kyrandia Book 1 (1992)\Legend of Kyrandia Book 1 (1992).bat` → bat_stem is "Legend of Kyrandia Book 1 (1992)"
+- Inside the zip: game files are in a subdirectory like `kyra1/` which becomes the DOSBox mount target
+
+### Metadata Structure
+- `!DOSmetadata.zip` contains metadata organized by `root_folder` paths
+- Each game has: dosbox.conf, .bat launcher, sometimes extras/docs
+- dosbox.conf uses Windows-style relative paths (e.g., `.\eXoDOS\kyra1`)
+
+## Configuration Evolution
+
+### source_path Disambiguation
+- Added `games_root` config field to disambiguate from XML path
+- `resolved_games_root()` falls back to `source_path` if it's a directory
+- Auto-discovery: `resolve_xml_path()` finds XML from:
+  1. Direct path if it's a file
+  2. Extracted XML in standard locations
+  3. XML cached from previous extraction
+  4. Extract from `XODOSMetadata.zip` if found
+
+### Cache Structure
+- Game metadata: `{cache_dir}/games/{game_id}/` (dosbox.conf, .bat files)
+- Game data: `{cache_dir}/games/{game_id}/eXoDOS/` (actual game files)
+- The subdirectory structure ensures dosbox.conf relative paths like `.\eXoDOS\kyra1` resolve correctly
+
+## Multi-Version Game Handling
+
+### Separate Versions in XML
+- Different game versions (e.g., King's Quest I: PCjr, EGA, SCI, 2001) appear as separate `<Game>` entries in LaunchBox XML
+- Each version has unique `<ID>`, `<Title>`, `<ApplicationPath>`, and `<RootFolder>`
+- eisodos displays all versions as separate entries in game list
+- Users can search and launch any version independently
+
+### Single-Entry Games with Internal Variants
+- Some games have one XML entry but multiple variants selectable within DOSBox (e.g., Heart of China with Sound Blaster vs. MT-32 audio)
+- Launcher bat file or DOSBox menu handles variant selection
+- eisodos launches the game; user chooses variant interactively
+
+### AlternateName Metadata
+- XML contains 8,826 `<AlternateName>` entries
+- These are metadata labels (alternative titles, regional names) NOT separate playable versions
+- Only 1 `<AdditionalApplication>` entry exists (a utility, not a game variant)
+- AlternateNames do not require special handling in launcher

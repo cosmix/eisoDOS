@@ -1,0 +1,291 @@
+use crate::catalog::Game;
+use crate::EisodosError;
+use quick_xml::de::from_str;
+use serde::Deserialize;
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename = "LaunchBox")]
+struct LaunchBoxXml {
+    #[serde(rename = "Game", default)]
+    games: Vec<GameXml>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GameXml {
+    #[serde(rename = "ID")]
+    id: Option<String>,
+    #[serde(rename = "Title")]
+    title: Option<String>,
+    #[serde(rename = "ReleaseDate")]
+    release_date: Option<String>,
+    #[serde(rename = "Developer")]
+    developer: Option<String>,
+    #[serde(rename = "Publisher")]
+    publisher: Option<String>,
+    #[serde(rename = "Genre")]
+    genre: Option<String>,
+    #[serde(rename = "RootFolder")]
+    root_folder: Option<String>,
+    #[serde(rename = "ApplicationPath")]
+    application_path: Option<String>,
+    #[serde(rename = "Notes")]
+    notes: Option<String>,
+    #[serde(rename = "Platform")]
+    platform: Option<String>,
+    #[serde(rename = "SortTitle")]
+    sort_title: Option<String>,
+    #[serde(rename = "MaxPlayers")]
+    max_players: Option<u8>,
+    #[serde(rename = "CommunityStarRating")]
+    rating: Option<f32>,
+    #[serde(rename = "Completed")]
+    completed: Option<bool>,
+}
+
+impl TryFrom<GameXml> for Game {
+    type Error = &'static str;
+
+    fn try_from(xml: GameXml) -> Result<Self, Self::Error> {
+        let id = xml.id.ok_or("Game missing required ID field")?;
+        let title = xml.title.ok_or("Game missing required Title field")?;
+
+        Ok(Game {
+            id,
+            title,
+            release_date: xml.release_date,
+            developer: xml.developer,
+            publisher: xml.publisher,
+            genre: xml.genre,
+            root_folder: xml.root_folder,
+            application_path: xml.application_path,
+            notes: xml.notes,
+            platform: xml.platform.unwrap_or_else(|| "MS-DOS".to_string()),
+            sort_title: xml.sort_title,
+            max_players: xml.max_players,
+            rating: xml.rating,
+            completed: xml.completed.unwrap_or(false),
+        })
+    }
+}
+
+pub fn parse_launchbox_xml(path: &Path) -> Result<Vec<Game>, EisodosError> {
+    let content = fs::read_to_string(path)?;
+    let launchbox: LaunchBoxXml = from_str(&content)?;
+
+    let mut games = Vec::new();
+    for (idx, game_xml) in launchbox.games.into_iter().enumerate() {
+        match Game::try_from(game_xml) {
+            Ok(game) => games.push(game),
+            Err(err) => {
+                tracing::warn!("Skipping malformed game at index {}: {}", idx, err);
+            }
+        }
+    }
+
+    Ok(games)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    const SAMPLE_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<LaunchBox>
+  <Game>
+    <ID>abc-123</ID>
+    <Title>DOOM</Title>
+    <ReleaseDate>1993-12-10T00:00:00-08:00</ReleaseDate>
+    <Developer>id Software</Developer>
+    <Publisher>id Software</Publisher>
+    <Genre>First-Person Shooter</Genre>
+    <RootFolder>DOOM</RootFolder>
+    <ApplicationPath>./eXo/eXoDOS/!dos/DOOM/dosbox.conf</ApplicationPath>
+    <Notes>Classic FPS</Notes>
+    <Platform>MS-DOS</Platform>
+    <SortTitle>DOOM</SortTitle>
+    <MaxPlayers>4</MaxPlayers>
+    <CommunityStarRating>4.5</CommunityStarRating>
+    <Completed>false</Completed>
+  </Game>
+  <Game>
+    <ID>def-456</ID>
+    <Title>Wolfenstein 3D</Title>
+    <ReleaseDate>1992-05-05T00:00:00-08:00</ReleaseDate>
+    <Developer>id Software</Developer>
+    <Genre>First-Person Shooter</Genre>
+    <Platform>MS-DOS</Platform>
+    <CommunityStarRating>4.2</CommunityStarRating>
+  </Game>
+  <Game>
+    <ID>ghi-789</ID>
+    <Title>Commander Keen</Title>
+    <Developer>id Software</Developer>
+    <Publisher>Apogee</Publisher>
+    <Genre>Platformer</Genre>
+  </Game>
+  <Game>
+    <ID>jkl-012</ID>
+    <Title>Prince of Persia</Title>
+    <ReleaseDate>1989-10-03T00:00:00-08:00</ReleaseDate>
+    <Developer>Broderbund</Developer>
+    <Genre>Action-Adventure</Genre>
+    <MaxPlayers>1</MaxPlayers>
+  </Game>
+  <Game>
+    <ID>mno-345</ID>
+    <Title>SimCity</Title>
+    <ReleaseDate>1989-01-01T00:00:00-08:00</ReleaseDate>
+    <Developer>Maxis</Developer>
+    <Publisher>Maxis</Publisher>
+    <Genre>Simulation</Genre>
+    <CommunityStarRating>4.8</CommunityStarRating>
+    <Completed>true</Completed>
+  </Game>
+</LaunchBox>"#;
+
+    fn create_temp_xml(content: &str) -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        file.flush().unwrap();
+        file
+    }
+
+    #[test]
+    fn test_parse_valid_xml() {
+        let file = create_temp_xml(SAMPLE_XML);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        assert_eq!(games.len(), 5);
+
+        assert_eq!(games[0].id, "abc-123");
+        assert_eq!(games[0].title, "DOOM");
+        assert_eq!(games[0].developer, Some("id Software".to_string()));
+        assert_eq!(games[0].max_players, Some(4));
+        assert_eq!(games[0].rating, Some(4.5));
+        assert!(!games[0].completed);
+
+        assert_eq!(games[1].id, "def-456");
+        assert_eq!(games[1].title, "Wolfenstein 3D");
+        assert_eq!(games[1].publisher, None);
+        assert_eq!(games[1].rating, Some(4.2));
+
+        assert_eq!(games[2].id, "ghi-789");
+        assert_eq!(games[2].title, "Commander Keen");
+        assert_eq!(games[2].platform, "MS-DOS");
+
+        assert_eq!(games[4].id, "mno-345");
+        assert!(games[4].completed);
+    }
+
+    #[test]
+    fn test_parse_missing_optional_fields() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>test-001</ID>
+    <Title>Minimal Game</Title>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "test-001");
+        assert_eq!(games[0].title, "Minimal Game");
+        assert_eq!(games[0].developer, None);
+        assert_eq!(games[0].rating, None);
+        assert!(!games[0].completed);
+    }
+
+    #[test]
+    fn test_parse_malformed_entries() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>valid-001</ID>
+    <Title>Valid Game</Title>
+  </Game>
+  <Game>
+    <Title>Missing ID</Title>
+  </Game>
+  <Game>
+    <ID>missing-title</ID>
+  </Game>
+  <Game>
+    <ID>valid-002</ID>
+    <Title>Another Valid Game</Title>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].id, "valid-001");
+        assert_eq!(games[1].id, "valid-002");
+    }
+
+    #[test]
+    fn test_parse_empty_launchbox() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        assert_eq!(games.len(), 0);
+    }
+
+    #[test]
+    fn test_parse_invalid_xml() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>broken
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let result = parse_launchbox_xml(file.path());
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_nonexistent_file() {
+        let result = parse_launchbox_xml(Path::new("/nonexistent/path.xml"));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_numeric_edge_cases() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>edge-001</ID>
+    <Title>Edge Cases</Title>
+    <MaxPlayers>255</MaxPlayers>
+    <CommunityStarRating>5.0</CommunityStarRating>
+  </Game>
+  <Game>
+    <ID>edge-002</ID>
+    <Title>Zero Rating</Title>
+    <CommunityStarRating>0.0</CommunityStarRating>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].max_players, Some(255));
+        assert_eq!(games[0].rating, Some(5.0));
+        assert_eq!(games[1].rating, Some(0.0));
+    }
+}

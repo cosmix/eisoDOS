@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/eisodos-core", "crates/eisodos"]
+resolver = "2"

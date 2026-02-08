@@ -1,0 +1,120 @@
+use std::path::Path;
+use std::process::{Command, ExitStatus};
+
+use crate::resolver::ResolvedDosbox;
+use crate::EisodosError;
+
+pub fn launch(
+    dosbox: &ResolvedDosbox,
+    conf_path: &Path,
+    game_dir: &Path,
+) -> Result<ExitStatus, EisodosError> {
+    let mut cmd = build_command(dosbox, conf_path, game_dir);
+
+    tracing::debug!("Launching: {:?}", cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| EisodosError::Runner(format!("Failed to spawn DOSBox process: {}", e)))?;
+
+    let status = child
+        .wait()
+        .map_err(|e| EisodosError::Runner(format!("Failed to wait for DOSBox process: {}", e)))?;
+
+    if !status.success() {
+        tracing::warn!("DOSBox exited with status: {:?}", status.code());
+    }
+
+    Ok(status)
+}
+
+fn build_command(dosbox: &ResolvedDosbox, conf_path: &Path, game_dir: &Path) -> Command {
+    let mut cmd = if dosbox.launch_cmd.is_empty() {
+        Command::new(&dosbox.path)
+    } else {
+        let mut command = Command::new(&dosbox.launch_cmd[0]);
+        for arg in &dosbox.launch_cmd[1..] {
+            command.arg(arg);
+        }
+        command
+    };
+
+    cmd.arg("-conf");
+    cmd.arg(conf_path);
+    cmd.current_dir(game_dir);
+
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolver::DosboxVariant;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_build_command_with_empty_launch_cmd() {
+        let dosbox = ResolvedDosbox {
+            path: PathBuf::from("/usr/bin/dosbox"),
+            variant: DosboxVariant::Classic,
+            launch_cmd: vec![],
+        };
+
+        let conf_path = Path::new("/path/to/dosbox.conf");
+        let game_dir = Path::new("/path/to/game");
+
+        let cmd = build_command(&dosbox, conf_path, game_dir);
+
+        let program = cmd.get_program();
+        assert_eq!(program, "/usr/bin/dosbox");
+
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "-conf");
+        assert_eq!(args[1], "/path/to/dosbox.conf");
+    }
+
+    #[test]
+    fn test_build_command_with_launch_cmd() {
+        let dosbox = ResolvedDosbox {
+            path: PathBuf::from("/usr/bin/dosbox-x"),
+            variant: DosboxVariant::DosboxX,
+            launch_cmd: vec![
+                "flatpak".to_string(),
+                "run".to_string(),
+                "com.dosbox_x.DOSBox-X".to_string(),
+            ],
+        };
+
+        let conf_path = Path::new("/path/to/dosbox.conf");
+        let game_dir = Path::new("/path/to/game");
+
+        let cmd = build_command(&dosbox, conf_path, game_dir);
+
+        let program = cmd.get_program();
+        assert_eq!(program, "flatpak");
+
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.len() >= 4);
+        assert_eq!(args[0], "run");
+        assert_eq!(args[1], "com.dosbox_x.DOSBox-X");
+        assert_eq!(args[2], "-conf");
+        assert_eq!(args[3], "/path/to/dosbox.conf");
+    }
+
+    #[test]
+    fn test_build_command_sets_current_dir() {
+        let dosbox = ResolvedDosbox {
+            path: PathBuf::from("/usr/bin/dosbox"),
+            variant: DosboxVariant::Classic,
+            launch_cmd: vec![],
+        };
+
+        let conf_path = Path::new("/path/to/dosbox.conf");
+        let game_dir = Path::new("/path/to/game");
+
+        let cmd = build_command(&dosbox, conf_path, game_dir);
+
+        assert_eq!(cmd.get_current_dir(), Some(game_dir));
+    }
+}

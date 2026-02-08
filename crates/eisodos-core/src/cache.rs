@@ -1,0 +1,288 @@
+use std::path::PathBuf;
+
+use crate::catalog::Game;
+use crate::{EisodosConfig, EisodosError};
+
+#[derive(Debug)]
+pub struct CacheManager {
+    config: EisodosConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedGame {
+    pub game_id: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
+impl CacheManager {
+    pub fn new(config: &EisodosConfig) -> Self {
+        Self {
+            config: config.clone(),
+        }
+    }
+
+    pub fn config(&self) -> &EisodosConfig {
+        &self.config
+    }
+
+    pub fn is_cached(&self, game: &Game) -> bool {
+        self.cache_path(game).exists()
+    }
+
+    pub fn cache_path(&self, game: &Game) -> PathBuf {
+        self.config.cache_dir.join("games").join(&game.id)
+    }
+
+    pub fn list_cached(&self) -> Result<Vec<CachedGame>, EisodosError> {
+        let games_dir = self.config.cache_dir.join("games");
+        if !games_dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut cached = Vec::new();
+        let entries = std::fs::read_dir(&games_dir).map_err(EisodosError::Io)?;
+
+        for entry in entries {
+            let entry = entry.map_err(EisodosError::Io)?;
+            let path = entry.path();
+
+            if path.is_dir() {
+                let game_id = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| EisodosError::Cache("Invalid game directory name".to_string()))?
+                    .to_string();
+
+                let size_bytes = calculate_dir_size(&path)?;
+
+                cached.push(CachedGame {
+                    game_id,
+                    path,
+                    size_bytes,
+                });
+            }
+        }
+
+        Ok(cached)
+    }
+
+    pub fn remove(&self, game_id: &str) -> Result<(), EisodosError> {
+        if game_id.contains('/') || game_id.contains('\\') || game_id.contains("..") {
+            return Err(EisodosError::Cache(format!(
+                "Invalid game ID: '{}'",
+                game_id
+            )));
+        }
+        let path = self.config.cache_dir.join("games").join(game_id);
+        if path.exists() {
+            std::fs::remove_dir_all(&path).map_err(EisodosError::Io)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<(), EisodosError> {
+        let games_dir = self.config.cache_dir.join("games");
+        if games_dir.exists() {
+            std::fs::remove_dir_all(&games_dir).map_err(EisodosError::Io)?;
+        }
+        Ok(())
+    }
+
+    pub fn total_size(&self) -> Result<u64, EisodosError> {
+        let games_dir = self.config.cache_dir.join("games");
+        if !games_dir.exists() {
+            return Ok(0);
+        }
+        calculate_dir_size(&games_dir)
+    }
+}
+
+fn calculate_dir_size(path: &std::path::Path) -> Result<u64, EisodosError> {
+    let mut total = 0u64;
+    for entry in walkdir::WalkDir::new(path) {
+        let entry = entry.map_err(|e| EisodosError::Io(std::io::Error::other(e)))?;
+        if entry.file_type().is_file() {
+            total += entry
+                .metadata()
+                .map_err(|e| EisodosError::Io(std::io::Error::other(e)))?
+                .len();
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn create_test_config(temp_dir: &TempDir) -> EisodosConfig {
+        let cache_dir = temp_dir.path().join("cache");
+        let index_path = cache_dir.join("index.bin");
+        EisodosConfig {
+            source_path: PathBuf::new(),
+            cache_dir,
+            index_path,
+            preferred_dosbox: None,
+            games_root: None,
+        }
+    }
+
+    fn create_test_game(id: &str, title: &str) -> Game {
+        Game {
+            id: id.to_string(),
+            title: title.to_string(),
+            release_date: None,
+            developer: None,
+            publisher: None,
+            genre: None,
+            root_folder: None,
+            application_path: None,
+            notes: None,
+            platform: "MS-DOS".to_string(),
+            sort_title: None,
+            max_players: None,
+            rating: None,
+            completed: false,
+        }
+    }
+
+    #[test]
+    fn test_is_cached_returns_false_for_uncached_game() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+        let game = create_test_game("test-game", "Test Game");
+
+        assert!(!manager.is_cached(&game));
+    }
+
+    #[test]
+    fn test_is_cached_returns_true_after_creating_dir() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+        let game = create_test_game("test-game", "Test Game");
+
+        let cache_path = manager.cache_path(&game);
+        std::fs::create_dir_all(&cache_path).unwrap();
+
+        assert!(manager.is_cached(&game));
+    }
+
+    #[test]
+    fn test_cache_path_returns_correct_path() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+        let game = create_test_game("doom", "DOOM");
+
+        let path = manager.cache_path(&game);
+        assert!(path.to_string_lossy().ends_with("cache/games/doom"));
+    }
+
+    #[test]
+    fn test_list_cached_with_multiple_games() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let game1 = create_test_game("game1", "Game 1");
+        let game2 = create_test_game("game2", "Game 2");
+
+        std::fs::create_dir_all(manager.cache_path(&game1)).unwrap();
+        std::fs::create_dir_all(manager.cache_path(&game2)).unwrap();
+        std::fs::write(manager.cache_path(&game1).join("file.dat"), b"test data").unwrap();
+
+        let cached = manager.list_cached().unwrap();
+        assert_eq!(cached.len(), 2);
+
+        let ids: Vec<_> = cached.iter().map(|c| c.game_id.as_str()).collect();
+        assert!(ids.contains(&"game1"));
+        assert!(ids.contains(&"game2"));
+
+        let game1_cached = cached.iter().find(|c| c.game_id == "game1").unwrap();
+        assert_eq!(game1_cached.size_bytes, 9);
+    }
+
+    #[test]
+    fn test_list_cached_returns_empty_when_no_games_dir() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let cached = manager.list_cached().unwrap();
+        assert_eq!(cached.len(), 0);
+    }
+
+    #[test]
+    fn test_remove_deletes_game() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+        let game = create_test_game("test-game", "Test Game");
+
+        let cache_path = manager.cache_path(&game);
+        std::fs::create_dir_all(&cache_path).unwrap();
+        assert!(cache_path.exists());
+
+        manager.remove("test-game").unwrap();
+        assert!(!cache_path.exists());
+    }
+
+    #[test]
+    fn test_remove_succeeds_when_game_not_cached() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        manager.remove("nonexistent").unwrap();
+    }
+
+    #[test]
+    fn test_clear_removes_all_games() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let game1 = create_test_game("game1", "Game 1");
+        let game2 = create_test_game("game2", "Game 2");
+
+        std::fs::create_dir_all(manager.cache_path(&game1)).unwrap();
+        std::fs::create_dir_all(manager.cache_path(&game2)).unwrap();
+
+        manager.clear().unwrap();
+
+        let cached = manager.list_cached().unwrap();
+        assert_eq!(cached.len(), 0);
+    }
+
+    #[test]
+    fn test_total_size_calculation() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let game1 = create_test_game("game1", "Game 1");
+        let game2 = create_test_game("game2", "Game 2");
+
+        std::fs::create_dir_all(manager.cache_path(&game1)).unwrap();
+        std::fs::create_dir_all(manager.cache_path(&game2)).unwrap();
+        std::fs::write(manager.cache_path(&game1).join("file1.dat"), b"12345").unwrap();
+        std::fs::write(manager.cache_path(&game2).join("file2.dat"), b"123").unwrap();
+
+        let total = manager.total_size().unwrap();
+        assert_eq!(total, 8);
+    }
+
+    #[test]
+    fn test_total_size_returns_zero_when_no_games() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let total = manager.total_size().unwrap();
+        assert_eq!(total, 0);
+    }
+}

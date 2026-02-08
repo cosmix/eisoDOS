@@ -1,0 +1,382 @@
+use crate::catalog::{parser::parse_launchbox_xml, Game};
+use crate::EisodosError;
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameIndex {
+    games: Vec<Game>,
+}
+
+#[derive(Debug)]
+pub struct SearchResult<'a> {
+    pub game: &'a Game,
+    pub score: u32,
+}
+
+impl GameIndex {
+    pub fn build_index(games: Vec<Game>) -> Self {
+        Self { games }
+    }
+
+    pub fn load_or_build(source_xml: &Path, cache_path: &Path) -> Result<Self, EisodosError> {
+        let should_rebuild = if cache_path.exists() {
+            let cache_mtime = fs::metadata(cache_path)?.modified()?;
+            let source_mtime = fs::metadata(source_xml)?.modified()?;
+            source_mtime > cache_mtime
+        } else {
+            true
+        };
+
+        if should_rebuild {
+            tracing::info!("Building index from XML: {}", source_xml.display());
+            let games = parse_launchbox_xml(source_xml)?;
+            let index = Self::build_index(games);
+
+            if let Some(parent) = cache_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
+                .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
+            fs::write(cache_path, encoded)?;
+
+            tracing::info!("Index cached to: {}", cache_path.display());
+            Ok(index)
+        } else {
+            tracing::info!("Loading index from cache: {}", cache_path.display());
+            let bytes = fs::read(cache_path)?;
+            let (index, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                .map_err(|e| EisodosError::Index(format!("Failed to decode index: {}", e)))?;
+            Ok(index)
+        }
+    }
+
+    pub fn search(&self, query: &str) -> Vec<SearchResult<'_>> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+        let mut buf = Vec::new();
+
+        let mut results: Vec<SearchResult> = self
+            .games
+            .iter()
+            .filter_map(|game| {
+                buf.clear();
+                let haystack = Utf32Str::new(&game.title, &mut buf);
+                let score = pattern.score(haystack, &mut matcher)?;
+                Some(SearchResult { game, score })
+            })
+            .collect();
+
+        results.sort_by(|a, b| b.score.cmp(&a.score));
+        results
+    }
+
+    pub fn find_by_id(&self, id: &str) -> Option<&Game> {
+        self.games.iter().find(|g| g.id == id)
+    }
+
+    pub fn find_by_title(&self, title: &str) -> Option<&Game> {
+        let title_lower = title.to_lowercase();
+        self.games
+            .iter()
+            .find(|g| g.title.to_lowercase() == title_lower)
+    }
+
+    pub fn games(&self) -> &[Game] {
+        &self.games
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::{NamedTempFile, TempDir};
+
+    fn create_test_games() -> Vec<Game> {
+        vec![
+            Game {
+                id: "doom-1".to_string(),
+                title: "DOOM".to_string(),
+                release_date: Some("1993-12-10".to_string()),
+                developer: Some("id Software".to_string()),
+                publisher: Some("id Software".to_string()),
+                genre: Some("First-Person Shooter".to_string()),
+                root_folder: None,
+                application_path: None,
+                notes: None,
+                platform: "MS-DOS".to_string(),
+                sort_title: None,
+                max_players: Some(4),
+                rating: Some(4.5),
+                completed: false,
+            },
+            Game {
+                id: "wolf3d-1".to_string(),
+                title: "Wolfenstein 3D".to_string(),
+                release_date: Some("1992-05-05".to_string()),
+                developer: Some("id Software".to_string()),
+                publisher: None,
+                genre: Some("First-Person Shooter".to_string()),
+                root_folder: None,
+                application_path: None,
+                notes: None,
+                platform: "MS-DOS".to_string(),
+                sort_title: None,
+                max_players: None,
+                rating: Some(4.2),
+                completed: false,
+            },
+            Game {
+                id: "keen-1".to_string(),
+                title: "Commander Keen".to_string(),
+                release_date: None,
+                developer: Some("id Software".to_string()),
+                publisher: Some("Apogee".to_string()),
+                genre: Some("Platformer".to_string()),
+                root_folder: None,
+                application_path: None,
+                notes: None,
+                platform: "MS-DOS".to_string(),
+                sort_title: None,
+                max_players: None,
+                rating: None,
+                completed: false,
+            },
+            Game {
+                id: "prince-1".to_string(),
+                title: "Prince of Persia".to_string(),
+                release_date: Some("1989-10-03".to_string()),
+                developer: Some("Broderbund".to_string()),
+                publisher: None,
+                genre: Some("Action-Adventure".to_string()),
+                root_folder: None,
+                application_path: None,
+                notes: None,
+                platform: "MS-DOS".to_string(),
+                sort_title: None,
+                max_players: Some(1),
+                rating: None,
+                completed: false,
+            },
+            Game {
+                id: "simcity-1".to_string(),
+                title: "SimCity".to_string(),
+                release_date: Some("1989-01-01".to_string()),
+                developer: Some("Maxis".to_string()),
+                publisher: Some("Maxis".to_string()),
+                genre: Some("Simulation".to_string()),
+                root_folder: None,
+                application_path: None,
+                notes: None,
+                platform: "MS-DOS".to_string(),
+                sort_title: None,
+                max_players: None,
+                rating: Some(4.8),
+                completed: true,
+            },
+        ]
+    }
+
+    fn create_test_xml() -> NamedTempFile {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>doom-1</ID>
+    <Title>DOOM</Title>
+    <ReleaseDate>1993-12-10</ReleaseDate>
+    <Developer>id Software</Developer>
+    <Publisher>id Software</Publisher>
+    <Genre>First-Person Shooter</Genre>
+    <Platform>MS-DOS</Platform>
+    <MaxPlayers>4</MaxPlayers>
+    <CommunityStarRating>4.5</CommunityStarRating>
+  </Game>
+  <Game>
+    <ID>wolf3d-1</ID>
+    <Title>Wolfenstein 3D</Title>
+    <Developer>id Software</Developer>
+    <Genre>First-Person Shooter</Genre>
+    <Platform>MS-DOS</Platform>
+    <CommunityStarRating>4.2</CommunityStarRating>
+  </Game>
+</LaunchBox>"#;
+
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(xml.as_bytes()).unwrap();
+        file.flush().unwrap();
+        file
+    }
+
+    #[test]
+    fn test_build_index() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        assert_eq!(index.games().len(), 5);
+        assert_eq!(index.games()[0].title, "DOOM");
+    }
+
+    #[test]
+    fn test_index_round_trip() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard()).unwrap();
+        let (decoded, _): (GameIndex, _) =
+            bincode::serde::decode_from_slice(&encoded, bincode::config::standard()).unwrap();
+
+        assert_eq!(decoded.games().len(), 5);
+        assert_eq!(decoded.games()[0].id, "doom-1");
+        assert_eq!(decoded.games()[0].title, "DOOM");
+        assert_eq!(decoded.games()[4].title, "SimCity");
+    }
+
+    #[test]
+    fn test_load_or_build_creates_cache() {
+        let temp_dir = TempDir::new().unwrap();
+        let xml_file = create_test_xml();
+        let cache_path = temp_dir.path().join("index.bin");
+
+        assert!(!cache_path.exists());
+
+        let index = GameIndex::load_or_build(xml_file.path(), &cache_path).unwrap();
+
+        assert!(cache_path.exists());
+        assert_eq!(index.games().len(), 2);
+    }
+
+    #[test]
+    fn test_load_or_build_uses_cache() {
+        let temp_dir = TempDir::new().unwrap();
+        let xml_file = create_test_xml();
+        let cache_path = temp_dir.path().join("index.bin");
+
+        let index1 = GameIndex::load_or_build(xml_file.path(), &cache_path).unwrap();
+        let cache_mtime1 = fs::metadata(&cache_path).unwrap().modified().unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+
+        let index2 = GameIndex::load_or_build(xml_file.path(), &cache_path).unwrap();
+        let cache_mtime2 = fs::metadata(&cache_path).unwrap().modified().unwrap();
+
+        assert_eq!(index1.games().len(), index2.games().len());
+        assert_eq!(cache_mtime1, cache_mtime2);
+    }
+
+    #[test]
+    fn test_search_basic() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let results = index.search("doom");
+        assert!(!results.is_empty());
+        assert_eq!(results[0].game.title, "DOOM");
+    }
+
+    #[test]
+    fn test_search_fuzzy() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let results = index.search("wolfen");
+        assert!(!results.is_empty());
+        assert_eq!(results[0].game.title, "Wolfenstein 3D");
+    }
+
+    #[test]
+    fn test_search_sorted_by_score() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let results = index.search("commander");
+        assert!(!results.is_empty());
+        assert_eq!(results[0].game.title, "Commander Keen");
+
+        if results.len() > 1 {
+            for i in 0..results.len() - 1 {
+                assert!(results[i].score >= results[i + 1].score);
+            }
+        }
+    }
+
+    #[test]
+    fn test_search_empty_query() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let results = index.search("");
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn test_search_no_matches() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let results = index.search("xyz123notfound");
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn test_find_by_id() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let game = index.find_by_id("doom-1");
+        assert!(game.is_some());
+        assert_eq!(game.unwrap().title, "DOOM");
+
+        let not_found = index.find_by_id("nonexistent");
+        assert!(not_found.is_none());
+    }
+
+    #[test]
+    fn test_find_by_title_case_insensitive() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+
+        let game1 = index.find_by_title("DOOM");
+        assert!(game1.is_some());
+        assert_eq!(game1.unwrap().id, "doom-1");
+
+        let game2 = index.find_by_title("doom");
+        assert!(game2.is_some());
+        assert_eq!(game2.unwrap().id, "doom-1");
+
+        let game3 = index.find_by_title("DoOm");
+        assert!(game3.is_some());
+        assert_eq!(game3.unwrap().id, "doom-1");
+
+        let not_found = index.find_by_title("Nonexistent Game");
+        assert!(not_found.is_none());
+    }
+
+    #[test]
+    fn test_games_accessor() {
+        let games = create_test_games();
+        let expected_len = games.len();
+        let index = GameIndex::build_index(games);
+
+        let all_games = index.games();
+        assert_eq!(all_games.len(), expected_len);
+        assert_eq!(all_games[0].title, "DOOM");
+    }
+
+    #[test]
+    fn test_empty_index() {
+        let index = GameIndex::build_index(vec![]);
+        assert_eq!(index.games().len(), 0);
+        assert!(index.search("anything").is_empty());
+        assert!(index.find_by_id("any").is_none());
+        assert!(index.find_by_title("any").is_none());
+    }
+}

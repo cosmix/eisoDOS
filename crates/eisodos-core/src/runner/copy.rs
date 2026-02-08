@@ -1,0 +1,365 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+use zip::ZipArchive;
+
+use crate::catalog::Game;
+use crate::{EisodosConfig, EisodosError};
+
+pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, EisodosError> {
+    let games_root = config.resolved_games_root().ok_or_else(|| {
+        EisodosError::Runner("games_root / source_path not configured".to_string())
+    })?;
+
+    let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+    let root_folder_normalized = root_folder.replace('\\', "/");
+
+    let dest = config.cache_dir.join("games").join(&game.id);
+
+    // Extract metadata if not already cached
+    let metadata_cached =
+        dest.exists() && dest.read_dir().map_err(EisodosError::Io)?.next().is_some();
+
+    if !metadata_cached {
+        fs::create_dir_all(&dest).map_err(EisodosError::Io)?;
+
+        let source = games_root.join(&root_folder_normalized);
+
+        if source.exists() {
+            let has_zip = WalkDir::new(&source)
+                .max_depth(1)
+                .into_iter()
+                .filter_map(Result::ok)
+                .any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.eq_ignore_ascii_case("zip"))
+                        .unwrap_or(false)
+                });
+
+            if has_zip {
+                extract_zips(&source, &dest)?;
+            } else {
+                copy_dir_recursive(&source, &dest)?;
+            }
+        } else {
+            tracing::info!(
+                "Game folder not on disk, extracting metadata from zip for '{}'",
+                game.title
+            );
+            extract_game_metadata(games_root, &root_folder_normalized, &dest)?;
+        }
+    } else {
+        tracing::debug!(
+            "Game '{}' metadata already cached at {:?}",
+            game.title,
+            dest
+        );
+    }
+
+    // Always ensure game data is extracted (idempotent check inside)
+    let bat_stem = game.application_path.as_deref().and_then(|p| {
+        let normalized = p.replace('\\', "/");
+        let filename = normalized.rsplit('/').next()?.to_string();
+        filename.strip_suffix(".bat").map(|s| s.to_string())
+    });
+
+    extract_game_data_zip(games_root, bat_stem.as_deref(), &dest)?;
+
+    Ok(dest)
+}
+
+fn extract_game_metadata(
+    games_root: &Path,
+    root_folder: &str,
+    dest: &Path,
+) -> Result<(), EisodosError> {
+    let metadata_zip = games_root.join("Content/!DOSmetadata.zip");
+    if !metadata_zip.exists() {
+        return Err(EisodosError::Runner(format!(
+            "Metadata zip not found: {}",
+            metadata_zip.display()
+        )));
+    }
+
+    let file = fs::File::open(&metadata_zip).map_err(EisodosError::Io)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| EisodosError::Runner(format!("Failed to open metadata zip: {}", e)))?;
+
+    let prefix = format!("{}/", root_folder);
+    let mut extracted_count = 0;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| EisodosError::Runner(format!("Failed to access zip entry: {}", e)))?;
+
+        let entry_name = entry.name().to_string();
+        if !entry_name.starts_with(&prefix) {
+            continue;
+        }
+
+        let relative = &entry_name[prefix.len()..];
+        if relative.is_empty() || entry.is_dir() {
+            if !relative.is_empty() {
+                let dir_path = dest.join(relative);
+                fs::create_dir_all(&dir_path).map_err(EisodosError::Io)?;
+            }
+            continue;
+        }
+
+        let outpath = dest.join(relative);
+        if let Some(parent) = outpath.parent() {
+            fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+        }
+
+        let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
+        io::copy(&mut entry, &mut outfile).map_err(EisodosError::Io)?;
+        extracted_count += 1;
+    }
+
+    tracing::info!("Extracted {} metadata files for game", extracted_count);
+    Ok(())
+}
+
+fn extract_game_data_zip(
+    games_root: &Path,
+    bat_stem: Option<&str>,
+    dest: &Path,
+) -> Result<(), EisodosError> {
+    let exodos_dir = games_root.join("eXo/eXoDOS");
+    if !exodos_dir.exists() {
+        return Ok(());
+    }
+
+    // Check if game data already extracted
+    let extract_dest = dest.join("eXoDOS");
+    if extract_dest.exists() {
+        if let Ok(mut entries) = fs::read_dir(&extract_dest) {
+            if entries.next().is_some() {
+                tracing::debug!("Game data already extracted at {:?}", extract_dest);
+                return Ok(());
+            }
+        }
+    }
+
+    // The game data zip lives at eXo/eXoDOS/{bat_stem}.zip
+    // Its contents (e.g. kyra1/...) get extracted under {dest}/eXoDOS/
+    // so that dosbox.conf paths like .\eXoDOS\kyra1 resolve correctly.
+    let zip_path = bat_stem.map(|stem| exodos_dir.join(format!("{}.zip", stem)));
+
+    let zip_path = match zip_path {
+        Some(p) if p.exists() => p,
+        _ => {
+            if let Some(stem) = bat_stem {
+                tracing::warn!(
+                    "Game data zip not found: {}.zip in {}",
+                    stem,
+                    exodos_dir.display()
+                );
+            }
+            return Ok(());
+        }
+    };
+
+    tracing::info!("Extracting game data from: {}", zip_path.display());
+
+    fs::create_dir_all(&extract_dest).map_err(EisodosError::Io)?;
+
+    extract_zips_single(&zip_path, &extract_dest)?;
+
+    Ok(())
+}
+
+fn extract_zips_single(zip_path: &Path, dest: &Path) -> Result<(), EisodosError> {
+    let file = fs::File::open(zip_path).map_err(EisodosError::Io)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| EisodosError::Runner(format!("Failed to open zip archive: {}", e)))?;
+
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| {
+            EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
+        })?;
+
+        let outpath = match file.enclosed_name() {
+            Some(path) => dest.join(path),
+            None => continue,
+        };
+
+        if file.is_dir() {
+            fs::create_dir_all(&outpath).map_err(EisodosError::Io)?;
+        } else {
+            if let Some(parent) = outpath.parent() {
+                fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+            }
+            let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
+            io::copy(&mut file, &mut outfile).map_err(EisodosError::Io)?;
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(mode) = file.unix_mode() {
+                let safe_mode = mode & 0o0755;
+                if outpath.exists() {
+                    fs::set_permissions(&outpath, fs::Permissions::from_mode(safe_mode))
+                        .map_err(EisodosError::Io)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extract_zips(source: &Path, dest: &Path) -> Result<(), EisodosError> {
+    for entry in WalkDir::new(source)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+        {
+            tracing::debug!("Extracting zip: {:?}", path);
+            let file = fs::File::open(path).map_err(EisodosError::Io)?;
+            let mut archive = ZipArchive::new(file)
+                .map_err(|e| EisodosError::Runner(format!("Failed to open zip archive: {}", e)))?;
+
+            for i in 0..archive.len() {
+                let mut file = archive.by_index(i).map_err(|e| {
+                    EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
+                })?;
+
+                let outpath = match file.enclosed_name() {
+                    Some(path) => dest.join(path),
+                    None => continue,
+                };
+
+                if file.is_dir() {
+                    fs::create_dir_all(&outpath).map_err(EisodosError::Io)?;
+                } else {
+                    if let Some(parent) = outpath.parent() {
+                        fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+                    }
+                    let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
+                    io::copy(&mut file, &mut outfile).map_err(EisodosError::Io)?;
+                }
+
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Some(mode) = file.unix_mode() {
+                        // Mask out setuid/setgid/sticky bits for safety
+                        let safe_mode = mode & 0o0755;
+                        fs::set_permissions(&outpath, fs::Permissions::from_mode(safe_mode))
+                            .map_err(EisodosError::Io)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), EisodosError> {
+    for entry in WalkDir::new(src)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(src)
+            .map_err(|e| EisodosError::Runner(format!("Path strip error: {}", e)))?;
+        let target = dst.join(relative);
+
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target).map_err(EisodosError::Io)?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+            }
+            fs::copy(path, &target).map_err(EisodosError::Io)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_copy_dir_recursive() {
+        let temp_src = TempDir::new().unwrap();
+        let temp_dst = TempDir::new().unwrap();
+
+        let src = temp_src.path();
+        let dst = temp_dst.path().join("dest");
+
+        fs::write(src.join("file1.txt"), "content1").unwrap();
+        fs::create_dir(src.join("subdir")).unwrap();
+        fs::write(src.join("subdir/file2.txt"), "content2").unwrap();
+
+        copy_dir_recursive(src, &dst).unwrap();
+
+        assert!(dst.join("file1.txt").exists());
+        assert!(dst.join("subdir/file2.txt").exists());
+        assert_eq!(
+            fs::read_to_string(dst.join("file1.txt")).unwrap(),
+            "content1"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("subdir/file2.txt")).unwrap(),
+            "content2"
+        );
+    }
+
+    #[test]
+    fn test_copy_game_already_cached() {
+        let temp_cache = TempDir::new().unwrap();
+        let temp_source = TempDir::new().unwrap();
+
+        let config = EisodosConfig {
+            source_path: temp_source.path().to_path_buf(),
+            cache_dir: temp_cache.path().to_path_buf(),
+            index_path: temp_cache.path().join("index.bin"),
+            preferred_dosbox: None,
+            games_root: None,
+        };
+
+        let game = Game {
+            id: "test-game".to_string(),
+            title: "Test Game".to_string(),
+            release_date: None,
+            developer: None,
+            publisher: None,
+            genre: None,
+            root_folder: None,
+            application_path: None,
+            notes: None,
+            platform: "MS-DOS".to_string(),
+            sort_title: None,
+            max_players: None,
+            rating: None,
+            completed: false,
+        };
+
+        let source_dir = temp_source.path().join(&game.id);
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::write(source_dir.join("game.exe"), "binary").unwrap();
+
+        let first_result = copy_game(&game, &config).unwrap();
+        assert!(first_result.join("game.exe").exists());
+
+        let second_result = copy_game(&game, &config).unwrap();
+        assert_eq!(first_result, second_result);
+    }
+}
