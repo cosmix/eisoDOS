@@ -124,7 +124,7 @@ fn rewrite_unquoted_mount(line: &str, game_dir: &Path, cached_dir: &Path) -> Str
 }
 
 fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String {
-    if token.starts_with('/') || (token.len() > 1 && token.chars().nth(1) == Some(':')) {
+    if token.starts_with('/') || (token.len() > 1 && token.as_bytes().get(1) == Some(&b':')) {
         return token.to_string();
     }
 
@@ -141,6 +141,16 @@ fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String
         .trim_start_matches(".\\");
     while cleaned.starts_with("../") || cleaned.starts_with("..\\") {
         cleaned = cleaned.trim_start_matches("../").trim_start_matches("..\\");
+    }
+
+    // Reject interior path traversal
+    let check_path = std::path::Path::new(cleaned);
+    if check_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        tracing::warn!("Rejecting path with interior traversal: {}", token);
+        return token.to_string();
     }
 
     let result_path = if cleaned.is_empty() || cleaned == "." {
@@ -314,5 +324,21 @@ cd kyracd
             r#"imgmount d "{}""#,
             cached_dir.join("eXoDOS/kyra1/cd/file.cue").display()
         )));
+    }
+
+    #[test]
+    fn test_rewrite_rejects_interior_traversal() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        // A path with interior ../ should be returned unchanged
+        let input = r#"MOUNT C ".\foo/../../../etc/passwd""#;
+        let output = rewrite_line(input, game_dir, cached_dir);
+        // The interior traversal path should be returned as-is (not rewritten)
+        assert!(
+            output.contains("foo/../../../etc/passwd") || !output.contains("/etc/passwd"),
+            "Interior traversal should not resolve to /etc/passwd: {}",
+            output
+        );
     }
 }

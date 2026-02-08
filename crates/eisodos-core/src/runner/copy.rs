@@ -28,6 +28,7 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
 
         if source.exists() {
             let has_zip = WalkDir::new(&source)
+                .follow_links(false)
                 .max_depth(1)
                 .into_iter()
                 .filter_map(Result::ok)
@@ -110,9 +111,33 @@ fn extract_game_metadata(
             continue;
         }
 
+        // Zip-slip protection: check for .. components
+        if relative.contains("..") {
+            tracing::warn!("Skipping entry with .. component: {}", relative);
+            continue;
+        }
+
         let outpath = dest.join(relative);
+
+        // Validate that the resolved path stays under dest
+        let canonical_dest = dest
+            .canonicalize()
+            .map_err(|e| EisodosError::Runner(format!("Failed to canonicalize dest: {}", e)))?;
         if let Some(parent) = outpath.parent() {
             fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+        }
+        let canonical_outpath = outpath.canonicalize().or_else(|_| {
+            // If file doesn't exist yet, canonicalize parent and join filename
+            outpath
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .and_then(|p| outpath.file_name().map(|f| p.join(f)))
+                .ok_or_else(|| EisodosError::Runner("Failed to resolve output path".to_string()))
+        })?;
+
+        if !canonical_outpath.starts_with(&canonical_dest) {
+            tracing::warn!("Skipping entry outside dest: {}", relative);
+            continue;
         }
 
         let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
@@ -178,10 +203,21 @@ fn extract_zips_single(zip_path: &Path, dest: &Path) -> Result<(), EisodosError>
     let mut archive = ZipArchive::new(file)
         .map_err(|e| EisodosError::Runner(format!("Failed to open zip archive: {}", e)))?;
 
+    const MAX_ZIP_SIZE: u64 = 500 * 1024 * 1024; // 500MB
+
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| {
             EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
         })?;
+
+        // Check file size limit
+        if file.size() > MAX_ZIP_SIZE {
+            return Err(EisodosError::Runner(format!(
+                "Zip entry {} exceeds size limit: {} bytes",
+                i,
+                file.size()
+            )));
+        }
 
         let outpath = match file.enclosed_name() {
             Some(path) => dest.join(path),
@@ -215,6 +251,7 @@ fn extract_zips_single(zip_path: &Path, dest: &Path) -> Result<(), EisodosError>
 
 fn extract_zips(source: &Path, dest: &Path) -> Result<(), EisodosError> {
     for entry in WalkDir::new(source)
+        .follow_links(false)
         .max_depth(1)
         .into_iter()
         .filter_map(Result::ok)
@@ -227,41 +264,7 @@ fn extract_zips(source: &Path, dest: &Path) -> Result<(), EisodosError> {
             .unwrap_or(false)
         {
             tracing::debug!("Extracting zip: {:?}", path);
-            let file = fs::File::open(path).map_err(EisodosError::Io)?;
-            let mut archive = ZipArchive::new(file)
-                .map_err(|e| EisodosError::Runner(format!("Failed to open zip archive: {}", e)))?;
-
-            for i in 0..archive.len() {
-                let mut file = archive.by_index(i).map_err(|e| {
-                    EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
-                })?;
-
-                let outpath = match file.enclosed_name() {
-                    Some(path) => dest.join(path),
-                    None => continue,
-                };
-
-                if file.is_dir() {
-                    fs::create_dir_all(&outpath).map_err(EisodosError::Io)?;
-                } else {
-                    if let Some(parent) = outpath.parent() {
-                        fs::create_dir_all(parent).map_err(EisodosError::Io)?;
-                    }
-                    let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
-                    io::copy(&mut file, &mut outfile).map_err(EisodosError::Io)?;
-                }
-
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Some(mode) = file.unix_mode() {
-                        // Mask out setuid/setgid/sticky bits for safety
-                        let safe_mode = mode & 0o0755;
-                        fs::set_permissions(&outpath, fs::Permissions::from_mode(safe_mode))
-                            .map_err(EisodosError::Io)?;
-                    }
-                }
-            }
+            extract_zips_single(path, dest)?;
         }
     }
     Ok(())
@@ -361,5 +364,39 @@ mod tests {
 
         let second_result = copy_game(&game, &config).unwrap();
         assert_eq!(first_result, second_result);
+    }
+
+    #[test]
+    fn test_extract_game_metadata_rejects_zip_slip() {
+        use std::io::Write;
+
+        // Create a zip with a "../escape.txt" entry
+        let temp_dir = TempDir::new().unwrap();
+        let zip_path = temp_dir.path().join("Content").join("!DOSmetadata.zip");
+        fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip_writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip_writer
+            .start_file("testfolder/../../../escape.txt", options)
+            .unwrap();
+        zip_writer.write_all(b"escaped content").unwrap();
+        // Also add a valid entry
+        zip_writer
+            .start_file("testfolder/valid.txt", options)
+            .unwrap();
+        zip_writer.write_all(b"valid content").unwrap();
+        zip_writer.finish().unwrap();
+
+        let dest = temp_dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+
+        // Should extract valid files but skip the traversal entry
+        let result = extract_game_metadata(temp_dir.path(), "testfolder", &dest);
+        assert!(result.is_ok());
+        assert!(dest.join("valid.txt").exists());
+        // The escape file should NOT exist outside dest
+        assert!(!temp_dir.path().join("escape.txt").exists());
     }
 }

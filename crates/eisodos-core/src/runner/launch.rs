@@ -49,7 +49,7 @@ fn build_command(dosbox: &ResolvedDosbox, conf_path: &Path, game_dir: &Path) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resolver::DosboxVariant;
+    use crate::resolver::{DosboxSource, DosboxVariant};
     use std::path::PathBuf;
 
     #[test]
@@ -58,6 +58,7 @@ mod tests {
             path: PathBuf::from("/usr/bin/dosbox"),
             variant: DosboxVariant::Classic,
             launch_cmd: vec![],
+            source: DosboxSource::Native,
         };
 
         let conf_path = Path::new("/path/to/dosbox.conf");
@@ -84,6 +85,7 @@ mod tests {
                 "run".to_string(),
                 "com.dosbox_x.DOSBox-X".to_string(),
             ],
+            source: DosboxSource::Flatpak,
         };
 
         let conf_path = Path::new("/path/to/dosbox.conf");
@@ -108,6 +110,7 @@ mod tests {
             path: PathBuf::from("/usr/bin/dosbox"),
             variant: DosboxVariant::Classic,
             launch_cmd: vec![],
+            source: DosboxSource::Native,
         };
 
         let conf_path = Path::new("/path/to/dosbox.conf");

@@ -63,11 +63,7 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 "    "
             };
-            let year = game
-                .release_date
-                .as_ref()
-                .and_then(|d| d.split('-').next())
-                .unwrap_or("Unknown");
+            let year = game.year().unwrap_or("Unknown");
             ListItem::new(format!("{}{} ({})", cached_marker, game.title, year))
         })
         .collect();
@@ -89,7 +85,7 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_detail_panel(f: &mut Frame, app: &App, area: Rect) {
-    let content = if let Some(game) = &app.detail_game {
+    let content = if let Some(game) = app.selected_game() {
         format_game_details(game)
     } else {
         "No game selected".to_string()
@@ -146,14 +142,12 @@ fn format_game_details(game: &eisodos_core::catalog::Game) -> String {
 
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let dosbox_info = if let Some(ref dosbox) = app.dosbox {
-        let kind = if dosbox.launch_cmd.first().map(|s| s.as_str()) == Some("flatpak") {
-            "flatpak"
-        } else if dosbox.path.starts_with("/snap/") {
-            "snap"
-        } else {
-            "native"
-        };
-        format!("{} ({}, {})", dosbox.variant, kind, dosbox.path.display())
+        format!(
+            "{} ({}, {})",
+            dosbox.variant,
+            dosbox.source,
+            dosbox.path.display()
+        )
     } else {
         "No DOSBox found".to_string()
     };

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::{DosboxVariant, ResolvedDosbox};
+use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
 pub fn discover() -> Vec<ResolvedDosbox> {
     let mut results = Vec::new();
@@ -19,6 +19,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
                 path: path.clone(),
                 variant,
                 launch_cmd: vec![path.to_string_lossy().to_string()],
+                source: DosboxSource::Native,
             });
         } else {
             tracing::debug!("Binary {} not found in PATH", binary_name);

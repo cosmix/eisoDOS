@@ -509,13 +509,11 @@ name = "eisodos"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bincode",
  "clap",
  "crossterm",
  "eisodos-core",
  "nucleo-matcher",
  "ratatui",
- "toml",
  "tracing",
  "tracing-subscriber",
 ]

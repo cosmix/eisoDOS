@@ -25,6 +25,33 @@ fn default_platform() -> String {
     "MS-DOS".to_string()
 }
 
+impl Default for Game {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            release_date: None,
+            developer: None,
+            publisher: None,
+            genre: None,
+            root_folder: None,
+            application_path: None,
+            notes: None,
+            platform: default_platform(),
+            sort_title: None,
+            max_players: None,
+            rating: None,
+            completed: false,
+        }
+    }
+}
+
+impl Game {
+    pub fn year(&self) -> Option<&str> {
+        self.release_date.as_deref()?.split('-').next()
+    }
+}
+
 impl fmt::Display for Game {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.title)

@@ -1,6 +1,7 @@
 use anyhow::Result;
 use eisodos_core::EisodosConfig;
 
+use super::util::SEPARATOR;
 use super::ConfigCommand;
 
 pub fn execute(config: &EisodosConfig, command: ConfigCommand) -> Result<()> {
@@ -8,19 +9,19 @@ pub fn execute(config: &EisodosConfig, command: ConfigCommand) -> Result<()> {
         ConfigCommand::Show => {
             let config_path = EisodosConfig::config_path();
 
-            println!("\n{}", "=".repeat(70));
+            println!("\n{}", SEPARATOR);
             println!("Configuration");
-            println!("{}", "=".repeat(70));
+            println!("{}", SEPARATOR);
             println!();
             println!("Config file: {}", config_path.display());
             println!();
             println!("Current settings:");
             println!();
 
-            let toml = toml::to_string_pretty(config)?;
+            let toml = config.to_toml()?;
             println!("{}", toml);
 
-            println!("{}", "=".repeat(70));
+            println!("{}", SEPARATOR);
             println!();
         }
         ConfigCommand::Path => {

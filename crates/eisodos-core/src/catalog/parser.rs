@@ -1,8 +1,9 @@
 use crate::catalog::Game;
 use crate::EisodosError;
-use quick_xml::de::from_str;
+use quick_xml::de::from_reader;
 use serde::Deserialize;
 use std::fs;
+use std::io::BufReader;
 use std::path::Path;
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +52,18 @@ impl TryFrom<GameXml> for Game {
         let id = xml.id.ok_or("Game missing required ID field")?;
         let title = xml.title.ok_or("Game missing required Title field")?;
 
+        // Validate game ID doesn't contain path traversal characters
+        if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
+            return Err("Game ID contains invalid path characters");
+        }
+
+        // Validate root_folder doesn't contain path traversal
+        if let Some(ref folder) = xml.root_folder {
+            if folder.contains('\0') || folder.split(['/', '\\']).any(|c| c == "..") {
+                return Err("Game root_folder contains path traversal");
+            }
+        }
+
         Ok(Game {
             id,
             title,
@@ -71,8 +84,9 @@ impl TryFrom<GameXml> for Game {
 }
 
 pub fn parse_launchbox_xml(path: &Path) -> Result<Vec<Game>, EisodosError> {
-    let content = fs::read_to_string(path)?;
-    let launchbox: LaunchBoxXml = from_str(&content)?;
+    let file = fs::File::open(path)?;
+    let reader = BufReader::new(file);
+    let launchbox: LaunchBoxXml = from_reader(reader)?;
 
     let mut games = Vec::new();
     for (idx, game_xml) in launchbox.games.into_iter().enumerate() {
@@ -287,5 +301,57 @@ mod tests {
         assert_eq!(games[0].max_players, Some(255));
         assert_eq!(games[0].rating, Some(5.0));
         assert_eq!(games[1].rating, Some(0.0));
+    }
+
+    #[test]
+    fn test_game_id_rejects_path_traversal() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>../../../etc/passwd</ID>
+    <Title>Evil Game</Title>
+  </Game>
+  <Game>
+    <ID>valid-game</ID>
+    <Title>Good Game</Title>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        // Only the valid game should be parsed
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "valid-game");
+    }
+
+    #[test]
+    fn test_game_id_rejects_null_bytes() {
+        let xml = "<?xml version=\"1.0\"?>\n<LaunchBox>\n  <Game>\n    <ID>game\0evil</ID>\n    <Title>Null Game</Title>\n  </Game>\n</LaunchBox>";
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 0);
+    }
+
+    #[test]
+    fn test_root_folder_rejects_traversal() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Traversal Game</Title>
+    <RootFolder>foo/../../../etc</RootFolder>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <RootFolder>normal/path</RootFolder>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
     }
 }

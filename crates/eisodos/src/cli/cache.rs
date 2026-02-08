@@ -3,6 +3,7 @@ use eisodos_core::cache::CacheManager;
 use eisodos_core::EisodosConfig;
 use std::io::{self, Write};
 
+use super::util::{format_bytes, truncate};
 use super::CacheCommand;
 
 pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
@@ -60,32 +61,4 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
     }
 
     Ok(())
-}
-
-fn truncate(s: &str, max_len: usize) -> String {
-    if max_len < 4 {
-        return s.chars().take(max_len).collect();
-    }
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        let truncated: String = s.chars().take(max_len - 3).collect();
-        format!("{}...", truncated)
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes >= GB {
-        format!("{:.2} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.2} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.2} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{} B", bytes)
-    }
 }

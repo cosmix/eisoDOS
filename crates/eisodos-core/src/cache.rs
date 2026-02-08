@@ -5,7 +5,7 @@ use crate::{EisodosConfig, EisodosError};
 
 #[derive(Debug)]
 pub struct CacheManager {
-    config: EisodosConfig,
+    cache_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -18,12 +18,8 @@ pub struct CachedGame {
 impl CacheManager {
     pub fn new(config: &EisodosConfig) -> Self {
         Self {
-            config: config.clone(),
+            cache_dir: config.cache_dir.clone(),
         }
-    }
-
-    pub fn config(&self) -> &EisodosConfig {
-        &self.config
     }
 
     pub fn is_cached(&self, game: &Game) -> bool {
@@ -31,11 +27,11 @@ impl CacheManager {
     }
 
     pub fn cache_path(&self, game: &Game) -> PathBuf {
-        self.config.cache_dir.join("games").join(&game.id)
+        self.cache_dir.join("games").join(&game.id)
     }
 
     pub fn list_cached(&self) -> Result<Vec<CachedGame>, EisodosError> {
-        let games_dir = self.config.cache_dir.join("games");
+        let games_dir = self.cache_dir.join("games");
         if !games_dir.exists() {
             return Ok(Vec::new());
         }
@@ -67,6 +63,24 @@ impl CacheManager {
         Ok(cached)
     }
 
+    pub fn list_cached_ids(&self) -> Result<std::collections::HashSet<String>, EisodosError> {
+        let games_dir = self.cache_dir.join("games");
+        if !games_dir.exists() {
+            return Ok(std::collections::HashSet::new());
+        }
+
+        let mut ids = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(&games_dir).map_err(EisodosError::Io)? {
+            let entry = entry.map_err(EisodosError::Io)?;
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    ids.insert(name.to_string());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn remove(&self, game_id: &str) -> Result<(), EisodosError> {
         if game_id.contains('/') || game_id.contains('\\') || game_id.contains("..") {
             return Err(EisodosError::Cache(format!(
@@ -74,7 +88,7 @@ impl CacheManager {
                 game_id
             )));
         }
-        let path = self.config.cache_dir.join("games").join(game_id);
+        let path = self.cache_dir.join("games").join(game_id);
         if path.exists() {
             std::fs::remove_dir_all(&path).map_err(EisodosError::Io)?;
         }
@@ -82,7 +96,7 @@ impl CacheManager {
     }
 
     pub fn clear(&self) -> Result<(), EisodosError> {
-        let games_dir = self.config.cache_dir.join("games");
+        let games_dir = self.cache_dir.join("games");
         if games_dir.exists() {
             std::fs::remove_dir_all(&games_dir).map_err(EisodosError::Io)?;
         }
@@ -90,7 +104,7 @@ impl CacheManager {
     }
 
     pub fn total_size(&self) -> Result<u64, EisodosError> {
-        let games_dir = self.config.cache_dir.join("games");
+        let games_dir = self.cache_dir.join("games");
         if !games_dir.exists() {
             return Ok(0);
         }
@@ -100,7 +114,7 @@ impl CacheManager {
 
 fn calculate_dir_size(path: &std::path::Path) -> Result<u64, EisodosError> {
     let mut total = 0u64;
-    for entry in walkdir::WalkDir::new(path) {
+    for entry in walkdir::WalkDir::new(path).follow_links(false) {
         let entry = entry.map_err(|e| EisodosError::Io(std::io::Error::other(e)))?;
         if entry.file_type().is_file() {
             total += entry
@@ -284,5 +298,17 @@ mod tests {
 
         let total = manager.total_size().unwrap();
         assert_eq!(total, 0);
+    }
+
+    #[test]
+    fn test_remove_rejects_path_traversal() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        // All of these should be rejected
+        assert!(manager.remove("../escape").is_err());
+        assert!(manager.remove("game/../../escape").is_err());
+        assert!(manager.remove("game\\..\\escape").is_err());
     }
 }

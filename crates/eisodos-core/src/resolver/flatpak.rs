@@ -1,9 +1,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::{DosboxVariant, ResolvedDosbox};
+use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
 pub fn discover() -> Vec<ResolvedDosbox> {
+    if !std::path::Path::new("/usr/bin/flatpak").exists() {
+        return Vec::new();
+    }
+
     let mut results = Vec::new();
 
     let flatpaks = [
@@ -19,6 +23,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
                 path: PathBuf::from(app_id),
                 variant,
                 launch_cmd: vec!["flatpak".to_string(), "run".to_string(), app_id.to_string()],
+                source: DosboxSource::Flatpak,
             });
         } else {
             tracing::debug!("Flatpak {} not installed", app_id);

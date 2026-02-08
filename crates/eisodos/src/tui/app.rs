@@ -12,18 +12,18 @@ use std::io;
 use std::time::Duration;
 
 pub struct App {
-    pub games: Vec<Game>,
-    pub filtered: Vec<(usize, u32)>,
-    pub selected: usize,
-    pub search_query: String,
-    pub detail_game: Option<Game>,
-    pub cached_set: HashSet<String>,
-    pub config: EisodosConfig,
-    pub dosbox: Option<ResolvedDosbox>,
-    pub should_quit: bool,
-    pub needs_redraw: bool,
-    pub message: Option<String>,
-    pub list_state: ListState,
+    pub(super) games: Vec<Game>,
+    pub(super) filtered: Vec<(usize, u32)>,
+    pub(super) selected: usize,
+    pub(super) search_query: String,
+    pub(super) cached_set: HashSet<String>,
+    pub(super) config: EisodosConfig,
+    pub(super) dosbox: Option<ResolvedDosbox>,
+    pub(super) should_quit: bool,
+    pub(super) needs_redraw: bool,
+    pub(super) message: Option<String>,
+    pub(super) list_state: ListState,
+    matcher: Matcher,
 }
 
 impl App {
@@ -40,7 +40,7 @@ impl App {
             match catalog::resolve_xml_path(&config.source_path, &config.cache_dir) {
                 Ok(xml_path) => match GameIndex::load_or_build(&xml_path, &config.index_path) {
                     Ok(index) => {
-                        let games = index.games().to_vec();
+                        let games = index.into_games();
                         let msg = if games.is_empty() {
                             Some(
                                 "No games found. Check your source path configuration.".to_string(),
@@ -59,8 +59,7 @@ impl App {
         let dosbox = resolve(&config);
 
         let cache_manager = CacheManager::new(&config);
-        let cached = cache_manager.list_cached()?;
-        let cached_set: HashSet<String> = cached.into_iter().map(|c| c.game_id).collect();
+        let cached_set = cache_manager.list_cached_ids()?;
 
         let filtered: Vec<(usize, u32)> = (0..games.len()).map(|i| (i, 0)).collect();
 
@@ -69,18 +68,11 @@ impl App {
             list_state.select(Some(0));
         }
 
-        let detail_game = if !filtered.is_empty() && !games.is_empty() {
-            games.first().cloned()
-        } else {
-            None
-        };
-
         Ok(Self {
             games,
             filtered,
             selected: 0,
             search_query: String::new(),
-            detail_game,
             cached_set,
             config,
             dosbox,
@@ -88,6 +80,7 @@ impl App {
             needs_redraw: false,
             message,
             list_state,
+            matcher: Matcher::new(Config::DEFAULT),
         })
     }
 
@@ -121,14 +114,12 @@ impl App {
     pub fn select(&mut self, index: usize) {
         self.selected = index;
         self.list_state.select(Some(index));
-        self.detail_game = self.selected_game().cloned();
     }
 
     pub fn filter_games(&mut self) {
         if self.search_query.is_empty() {
             self.filtered = (0..self.games.len()).map(|i| (i, 0)).collect();
         } else {
-            let mut matcher = Matcher::new(Config::DEFAULT);
             let pattern = Pattern::parse(
                 &self.search_query,
                 CaseMatching::Smart,
@@ -143,7 +134,7 @@ impl App {
                     let mut buf = Vec::new();
                     let haystack = Utf32Str::new(&game.title, &mut buf);
                     pattern
-                        .score(haystack, &mut matcher)
+                        .score(haystack, &mut self.matcher)
                         .map(|score| (idx, score))
                 })
                 .collect();
@@ -159,8 +150,6 @@ impl App {
         } else {
             Some(0)
         });
-
-        self.detail_game = self.selected_game().cloned();
     }
 
     pub fn selected_game(&self) -> Option<&Game> {
@@ -236,8 +225,7 @@ impl App {
 
     pub fn refresh_cache_status(&mut self) -> Result<()> {
         let cache_manager = CacheManager::new(&self.config);
-        let cached = cache_manager.list_cached()?;
-        self.cached_set = cached.into_iter().map(|c| c.game_id).collect();
+        self.cached_set = cache_manager.list_cached_ids()?;
         Ok(())
     }
 

@@ -1,9 +1,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::{DosboxVariant, ResolvedDosbox};
+use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
 pub fn discover() -> Vec<ResolvedDosbox> {
+    if !std::path::Path::new("/usr/bin/snap").exists() {
+        return Vec::new();
+    }
+
     let mut results = Vec::new();
 
     let snaps = [
@@ -22,6 +26,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
                 path: path.clone(),
                 variant,
                 launch_cmd: vec![path.to_string_lossy().to_string()],
+                source: DosboxSource::Snap,
             });
         } else {
             tracing::debug!("Snap {} not installed", snap_name);

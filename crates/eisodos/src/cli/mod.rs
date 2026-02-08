@@ -5,6 +5,7 @@ mod list;
 mod resolve;
 mod run;
 mod scan;
+pub(crate) mod util;
 
 use anyhow::Result;
 use clap::Subcommand;

@@ -1,6 +1,8 @@
 use anyhow::Result;
 use eisodos_core::{resolver, EisodosConfig};
 
+use super::util::SEPARATOR;
+
 pub fn execute(config: &EisodosConfig) -> Result<()> {
     let all_dosbox = resolver::resolve_all(config);
 
@@ -16,9 +18,9 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
 
     let selected = resolver::resolve(config);
 
-    println!("\n{}", "=".repeat(70));
+    println!("\n{}", SEPARATOR);
     println!("DOSBox Installations");
-    println!("{}", "=".repeat(70));
+    println!("{}", SEPARATOR);
     println!();
 
     for dosbox in &all_dosbox {
@@ -30,12 +32,13 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
         let marker = if is_selected { " [SELECTED]" } else { "" };
 
         println!("Variant:     {}{}", dosbox.variant, marker);
+        println!("Source:      {}", dosbox.source);
         println!("Path:        {}", dosbox.path.display());
         println!("Launch cmd:  {}", dosbox.launch_cmd.join(" "));
         println!();
     }
 
-    println!("{}", "=".repeat(70));
+    println!("{}", SEPARATOR);
     println!();
 
     if let Some(ref pref) = config.preferred_dosbox {

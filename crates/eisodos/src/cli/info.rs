@@ -1,48 +1,34 @@
 use anyhow::{Context, Result};
 use eisodos_core::cache::CacheManager;
-use eisodos_core::catalog::{self, GameIndex};
 use eisodos_core::EisodosConfig;
 
+use super::util::SEPARATOR;
+
 pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
-    if config.source_path.as_os_str().is_empty() {
-        anyhow::bail!(
-            "source_path is not configured. Please edit the config file at: {}",
-            EisodosConfig::config_path().display()
-        );
-    }
-
-    let xml_path = catalog::resolve_xml_path(&config.source_path, &config.cache_dir)
-        .context("Failed to find XML catalog")?;
-
-    let index = GameIndex::load_or_build(&xml_path, &config.index_path)
-        .context("Failed to load game index")?;
+    let index = config.load_index().context("Failed to load game index")?;
 
     let game = index
-        .find_by_title(game_query)
-        .or_else(|| {
-            let results = index.search(game_query);
-            results.first().map(|r| r.game)
-        })
+        .find_best_match(game_query)
         .ok_or_else(|| anyhow::anyhow!("Game not found: '{}'", game_query))?;
 
     let cache_manager = CacheManager::new(config);
 
-    println!("\n{}", "=".repeat(70));
+    println!("\n{}", SEPARATOR);
     println!("Game Information");
-    println!("{}", "=".repeat(70));
+    println!("{}", SEPARATOR);
     println!();
     println!("Title:        {}", game.title);
     println!("ID:           {}", game.id);
-    if let Some(ref release) = game.release_date {
+    if let Some(release) = &game.release_date {
         println!("Release:      {}", release);
     }
-    if let Some(ref developer) = game.developer {
+    if let Some(developer) = &game.developer {
         println!("Developer:    {}", developer);
     }
-    if let Some(ref publisher) = game.publisher {
+    if let Some(publisher) = &game.publisher {
         println!("Publisher:    {}", publisher);
     }
-    if let Some(ref genre) = game.genre {
+    if let Some(genre) = &game.genre {
         println!("Genre:        {}", genre);
     }
     println!("Platform:     {}", game.platform);
@@ -56,13 +42,13 @@ pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
         "Completed:    {}",
         if game.completed { "Yes" } else { "No" }
     );
-    if let Some(ref root) = game.root_folder {
+    if let Some(root) = &game.root_folder {
         println!("Root Folder:  {}", root);
     }
-    if let Some(ref app) = game.application_path {
+    if let Some(app) = &game.application_path {
         println!("Application:  {}", app);
     }
-    if let Some(ref notes) = game.notes {
+    if let Some(notes) = &game.notes {
         if !notes.is_empty() {
             println!("\nNotes:");
             println!("{}", notes);
@@ -78,7 +64,7 @@ pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
     } else {
         println!("Cache Status: Not cached");
     }
-    println!("{}", "=".repeat(70));
+    println!("{}", SEPARATOR);
     println!();
 
     Ok(())

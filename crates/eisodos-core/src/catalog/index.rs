@@ -3,12 +3,17 @@ use crate::EisodosError;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameIndex {
     games: Vec<Game>,
+    #[serde(skip)]
+    id_index: HashMap<String, usize>,
+    #[serde(skip)]
+    title_index: HashMap<String, usize>,
 }
 
 #[derive(Debug)]
@@ -18,8 +23,23 @@ pub struct SearchResult<'a> {
 }
 
 impl GameIndex {
+    fn build_maps(games: &[Game]) -> (HashMap<String, usize>, HashMap<String, usize>) {
+        let mut id_index = HashMap::with_capacity(games.len());
+        let mut title_index = HashMap::with_capacity(games.len());
+        for (i, game) in games.iter().enumerate() {
+            id_index.insert(game.id.clone(), i);
+            title_index.insert(game.title.to_lowercase(), i);
+        }
+        (id_index, title_index)
+    }
+
     pub fn build_index(games: Vec<Game>) -> Self {
-        Self { games }
+        let (id_index, title_index) = Self::build_maps(&games);
+        Self {
+            games,
+            id_index,
+            title_index,
+        }
     }
 
     pub fn load_or_build(source_xml: &Path, cache_path: &Path) -> Result<Self, EisodosError> {
@@ -49,8 +69,12 @@ impl GameIndex {
         } else {
             tracing::info!("Loading index from cache: {}", cache_path.display());
             let bytes = fs::read(cache_path)?;
-            let (index, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
-                .map_err(|e| EisodosError::Index(format!("Failed to decode index: {}", e)))?;
+            let (mut index, _): (GameIndex, _) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                    .map_err(|e| EisodosError::Index(format!("Failed to decode index: {}", e)))?;
+            let (id_index, title_index) = Self::build_maps(&index.games);
+            index.id_index = id_index;
+            index.title_index = title_index;
             Ok(index)
         }
     }
@@ -80,18 +104,62 @@ impl GameIndex {
     }
 
     pub fn find_by_id(&self, id: &str) -> Option<&Game> {
-        self.games.iter().find(|g| g.id == id)
+        self.id_index.get(id).and_then(|&i| self.games.get(i))
     }
 
     pub fn find_by_title(&self, title: &str) -> Option<&Game> {
-        let title_lower = title.to_lowercase();
-        self.games
-            .iter()
-            .find(|g| g.title.to_lowercase() == title_lower)
+        self.title_index
+            .get(&title.to_lowercase())
+            .and_then(|&i| self.games.get(i))
     }
 
     pub fn games(&self) -> &[Game] {
         &self.games
+    }
+
+    pub fn save_to_cache(&self, path: &Path) -> Result<(), EisodosError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let encoded = bincode::serde::encode_to_vec(self, bincode::config::standard())
+            .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
+        fs::write(path, encoded)?;
+        Ok(())
+    }
+
+    pub fn find_best_match(&self, query: &str) -> Option<&Game> {
+        self.find_by_title(query)
+            .or_else(|| self.search(query).into_iter().next().map(|r| r.game))
+    }
+
+    pub fn into_games(self) -> Vec<Game> {
+        self.games
+    }
+
+    pub fn indexed_search(&self, query: &str) -> Vec<(usize, u32)> {
+        if query.is_empty() {
+            return (0..self.games.len()).map(|i| (i, 0)).collect();
+        }
+
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+        let mut buf = Vec::new();
+
+        let mut results: Vec<(usize, u32)> = self
+            .games
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, game)| {
+                buf.clear();
+                let haystack = Utf32Str::new(&game.title, &mut buf);
+                pattern
+                    .score(haystack, &mut matcher)
+                    .map(|score| (idx, score))
+            })
+            .collect();
+
+        results.sort_by(|a, b| b.1.cmp(&a.1));
+        results
     }
 }
 

@@ -5,12 +5,10 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1.0.101"
-bincode = { version = "2", features = ["serde"] }
 clap = { version = "4.5.57", features = ["derive"] }
 crossterm = "0.29.0"
 eisodos-core = { path = "../eisodos-core" }
-nucleo-matcher = "0.3.1"
+nucleo-matcher = { workspace = true }
 ratatui = "0.30.0"
-toml = "0.9.11"
-tracing = "0.1.44"
+tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }

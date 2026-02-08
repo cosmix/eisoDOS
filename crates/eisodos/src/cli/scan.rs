@@ -19,13 +19,9 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
 
     let index = catalog::GameIndex::build_index(games);
 
-    if let Some(parent) = config.index_path.parent() {
-        std::fs::create_dir_all(parent).context("Failed to create cache directory")?;
-    }
-
-    let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
-        .map_err(|e| anyhow::anyhow!("Failed to encode index: {}", e))?;
-    std::fs::write(&config.index_path, encoded).context("Failed to write index cache")?;
+    index
+        .save_to_cache(&config.index_path)
+        .context("Failed to write index cache")?;
 
     println!("Index rebuilt: {} game(s)", index.games().len());
     println!("Cache written to: {}", config.index_path.display());

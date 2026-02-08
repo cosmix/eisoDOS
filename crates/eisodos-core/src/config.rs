@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::EisodosError;
 
+fn project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("", "", "eisodos")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EisodosConfig {
     pub source_path: PathBuf,
@@ -19,11 +23,17 @@ pub struct EisodosConfig {
 
 impl Default for EisodosConfig {
     fn default() -> Self {
-        let dirs = ProjectDirs::from("", "", "eisodos");
+        let dirs = project_dirs();
         let cache_dir = match &dirs {
             Some(d) => d.cache_dir().to_path_buf(),
             None => {
-                let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
+                let home = match std::env::var("HOME") {
+                    Ok(h) => PathBuf::from(h),
+                    Err(_) => {
+                        eprintln!("Warning: $HOME is not set, using /tmp as fallback (insecure)");
+                        PathBuf::from("/tmp/eisodos-fallback")
+                    }
+                };
                 home.join(".cache").join("eisodos")
             }
         };
@@ -50,11 +60,17 @@ impl EisodosConfig {
     }
 
     pub fn config_path() -> PathBuf {
-        let dirs = ProjectDirs::from("", "", "eisodos");
+        let dirs = project_dirs();
         match dirs {
             Some(d) => d.config_dir().join("config.toml"),
             None => {
-                let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
+                let home = match std::env::var("HOME") {
+                    Ok(h) => PathBuf::from(h),
+                    Err(_) => {
+                        eprintln!("Warning: $HOME is not set, using /tmp as fallback (insecure)");
+                        PathBuf::from("/tmp/eisodos-fallback")
+                    }
+                };
                 home.join(".config").join("eisodos").join("config.toml")
             }
         }
@@ -97,10 +113,30 @@ impl EisodosConfig {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(EisodosError::Io)?;
         }
-        let content =
-            toml::to_string_pretty(self).map_err(|e| EisodosError::Config(e.to_string()))?;
+        let content = self.to_toml()?;
         std::fs::write(path, content).map_err(EisodosError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
+    }
+
+    pub fn to_toml(&self) -> Result<String, EisodosError> {
+        toml::to_string_pretty(self).map_err(|e| EisodosError::Config(e.to_string()))
+    }
+
+    pub fn load_index(&self) -> Result<crate::catalog::GameIndex, EisodosError> {
+        if self.source_path.as_os_str().is_empty() {
+            return Err(EisodosError::Config(format!(
+                "source_path is not configured. Please edit the config file at: {}",
+                Self::config_path().display()
+            )));
+        }
+
+        let xml_path = crate::catalog::resolve_xml_path(&self.source_path, &self.cache_dir)?;
+        crate::catalog::GameIndex::load_or_build(&xml_path, &self.index_path)
     }
 }
 
@@ -169,5 +205,51 @@ mod tests {
 
         assert!(cache_dir.exists());
         assert!(index_path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn test_resolved_games_root_with_games_root_set() {
+        let temp_dir = TempDir::new().unwrap();
+        let games_root = temp_dir.path().join("games");
+        std::fs::create_dir_all(&games_root).unwrap();
+
+        let config = EisodosConfig {
+            source_path: PathBuf::new(),
+            cache_dir: temp_dir.path().join("cache"),
+            index_path: temp_dir.path().join("index.bin"),
+            preferred_dosbox: None,
+            games_root: Some(games_root.clone()),
+        };
+
+        assert_eq!(config.resolved_games_root(), Some(games_root.as_path()));
+    }
+
+    #[test]
+    fn test_resolved_games_root_fallback_to_source_path() {
+        let temp_dir = TempDir::new().unwrap();
+        let source = temp_dir.path().to_path_buf();
+
+        let config = EisodosConfig {
+            source_path: source.clone(),
+            cache_dir: temp_dir.path().join("cache"),
+            index_path: temp_dir.path().join("index.bin"),
+            preferred_dosbox: None,
+            games_root: None,
+        };
+
+        assert_eq!(config.resolved_games_root(), Some(source.as_path()));
+    }
+
+    #[test]
+    fn test_resolved_games_root_returns_none_when_unconfigured() {
+        let config = EisodosConfig {
+            source_path: PathBuf::new(),
+            cache_dir: PathBuf::from("/tmp/cache"),
+            index_path: PathBuf::from("/tmp/index.bin"),
+            preferred_dosbox: None,
+            games_root: None,
+        };
+
+        assert!(config.resolved_games_root().is_none());
     }
 }

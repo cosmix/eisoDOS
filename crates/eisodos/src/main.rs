@@ -38,6 +38,12 @@ fn init_tui_logging(config: &EisodosConfig) {
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    // Truncate log if over 10MB
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 10 * 1024 * 1024 {
+            let _ = std::fs::write(&log_path, b"");
+        }
+    }
     let file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -46,6 +52,11 @@ fn init_tui_logging(config: &EisodosConfig) {
         Ok(f) => f,
         Err(_) => return, // silently disable logging if we can't open the file
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
+    }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
