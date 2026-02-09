@@ -6,23 +6,54 @@ pub use copy::copy_game;
 pub use dosbox_conf::adapt_conf;
 pub use launch::launch;
 
+use std::path::Path;
+
 use crate::cache::CacheManager;
 use crate::catalog::Game;
 use crate::catalog::GameIndex;
 use crate::resolver::ResolvedDosbox;
 use crate::{EisodosConfig, EisodosError};
 
+fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
+    if !path.is_dir() {
+        return if path.exists() {
+            Err(EisodosError::Runner(format!(
+                "Games path is not a directory: {}",
+                path.display()
+            )))
+        } else {
+            Err(EisodosError::Runner(format!(
+                "Games directory not found: {}. Is the drive mounted?",
+                path.display()
+            )))
+        };
+    }
+    let is_empty = path
+        .read_dir()
+        .map_err(EisodosError::Io)?
+        .next()
+        .is_none();
+    if is_empty {
+        return Err(EisodosError::Runner(format!(
+            "Games directory is empty: {}. Is the drive mounted?",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn run_game(
     game: &Game,
     config: &EisodosConfig,
     dosbox: &ResolvedDosbox,
 ) -> Result<(), EisodosError> {
-    tracing::info!("Copying game files for '{}'", game.title);
-    let cached_dir = copy::copy_game(game, config)?;
-
     let games_root = config.resolved_games_root().ok_or_else(|| {
         EisodosError::Runner("games_root / source_path not configured".to_string())
     })?;
+    validate_games_root(games_root)?;
+
+    tracing::info!("Copying game files for '{}'", game.title);
+    let cached_dir = copy::copy_game(game, config)?;
 
     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
     let root_folder_normalized = root_folder.replace('\\', "/");
@@ -70,6 +101,7 @@ pub fn update_cached_confs(
     let games_root = config.resolved_games_root().ok_or_else(|| {
         EisodosError::Runner("games_root / source_path not configured".to_string())
     })?;
+    validate_games_root(games_root)?;
 
     let mut updated = 0;
     for cached_game in &cached {

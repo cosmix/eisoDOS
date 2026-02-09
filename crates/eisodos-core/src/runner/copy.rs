@@ -189,11 +189,12 @@ fn extract_game_data_zip(
         Some(p) if p.exists() => p,
         _ => {
             if let Some(stem) = bat_stem {
-                tracing::warn!(
-                    "Game data zip not found: {}.zip in {}",
+                return Err(EisodosError::Runner(format!(
+                    "Game data not found: {}.zip in {}. \
+                     The game archive may be missing from the collection.",
                     stem,
                     exodos_dir.display()
-                );
+                )));
             }
             return Ok(());
         }
