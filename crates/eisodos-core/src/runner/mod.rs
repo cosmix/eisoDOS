@@ -50,7 +50,11 @@ pub fn run_game(
     let games_root = config.resolved_games_root().ok_or_else(|| {
         EisodosError::Runner("games_root / source_path not configured".to_string())
     })?;
-    validate_games_root(games_root)?;
+
+    let cache_manager = CacheManager::new(config);
+    if !cache_manager.is_cached(game) {
+        validate_games_root(games_root)?;
+    }
 
     tracing::info!("Copying game files for '{}'", game.title);
     let cached_dir = copy::copy_game(game, config)?;
