@@ -26,7 +26,7 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
 
         let source = games_root.join(&root_folder_normalized);
 
-        if source.exists() {
+        let metadata_result = if source.exists() {
             let has_zip = WalkDir::new(&source)
                 .follow_links(false)
                 .max_depth(1)
@@ -41,16 +41,21 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
                 });
 
             if has_zip {
-                extract_zips(&source, &dest)?;
+                extract_zips(&source, &dest)
             } else {
-                copy_dir_recursive(&source, &dest)?;
+                copy_dir_recursive(&source, &dest)
             }
         } else {
             tracing::info!(
                 "Game folder not on disk, extracting metadata from zip for '{}'",
                 game.title
             );
-            extract_game_metadata(games_root, &root_folder_normalized, &dest)?;
+            extract_game_metadata(games_root, &root_folder_normalized, &dest)
+        };
+
+        if let Err(e) = metadata_result {
+            let _ = fs::remove_dir_all(&dest);
+            return Err(e);
         }
     } else {
         tracing::debug!(
@@ -67,7 +72,12 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
         filename.strip_suffix(".bat").map(|s| s.to_string())
     });
 
-    extract_game_data_zip(games_root, bat_stem.as_deref(), &dest)?;
+    if let Err(e) = extract_game_data_zip(games_root, bat_stem.as_deref(), &dest) {
+        if !metadata_cached {
+            let _ = fs::remove_dir_all(&dest);
+        }
+        return Err(e);
+    }
 
     Ok(dest)
 }
