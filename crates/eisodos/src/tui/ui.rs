@@ -67,13 +67,15 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|(game_idx, _)| {
             let game = &app.games[*game_idx];
-            let cached_marker = if app.cached_set.contains(&game.id) {
-                "[C] "
-            } else {
-                "    "
-            };
+            let is_cached = app.cached_set.contains(&game.id);
+            let cached_marker = if is_cached { "[C] " } else { "    " };
             let year = game.year().unwrap_or("Unknown");
-            ListItem::new(format!("{}{} ({})", cached_marker, game.title, year))
+            let text = format!("{}{} ({})", cached_marker, game.title, year);
+            if !app.games_root_available && !is_cached {
+                ListItem::new(text).style(Style::default().fg(Color::DarkGray))
+            } else {
+                ListItem::new(text)
+            }
         })
         .collect();
 
@@ -158,21 +160,45 @@ fn format_game_details(game: &eisodos_core::catalog::Game) -> String {
 }
 
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
-    let dosbox_info = if let Some(ref dosbox) = app.dosbox {
-        format!(
-            "{} ({}, {})",
-            dosbox.variant,
-            dosbox.source,
-            dosbox.path.display()
+    let left_span = if !app.games_root_available {
+        let path = app
+            .config
+            .games_root
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .or_else(|| {
+                let sp = &app.config.source_path;
+                if !sp.as_os_str().is_empty() {
+                    Some(sp.display().to_string())
+                } else {
+                    None
+                }
+            });
+        let msg = match path {
+            Some(p) => format!("Games directory unavailable: {}", p),
+            None => "Games directory not configured".to_string(),
+        };
+        Span::styled(msg, Style::default().fg(Color::LightRed))
+    } else if let Some(ref dosbox) = app.dosbox {
+        Span::styled(
+            format!(
+                "{} ({}, {})",
+                dosbox.variant,
+                dosbox.source,
+                dosbox.path.display()
+            ),
+            Style::default().fg(Color::Cyan),
         )
     } else {
-        "No DOSBox found".to_string()
+        Span::styled(
+            "No DOSBox found".to_string(),
+            Style::default().fg(Color::Cyan),
+        )
     };
 
     let keybindings =
         "Enter: Launch | Tab: Sort | Ctrl+F: Cached | Del: Delete | F2: Settings | Ctrl+Q: Quit";
 
-    let left_span = Span::styled(dosbox_info, Style::default().fg(Color::Cyan));
     let right_span = Span::styled(keybindings, Style::default().fg(Color::DarkGray));
 
     let status_text = if let Some(ref msg) = app.message {

@@ -97,6 +97,7 @@ pub struct App {
     pub(super) cached_set: HashSet<String>,
     pub(super) config: EisodosConfig,
     pub(super) dosbox: Option<ResolvedDosbox>,
+    pub(super) games_root_available: bool,
     pub(super) should_quit: bool,
     pub(super) needs_redraw: bool,
     pub(super) message: Option<String>,
@@ -113,6 +114,7 @@ impl App {
         let first_run = config.source_path.as_os_str().is_empty();
 
         let dosbox = resolve(&config);
+        let games_root_available = Self::check_games_root(&config);
         let cache_manager = CacheManager::new(&config);
         let cached_set = cache_manager.list_cached_ids()?;
 
@@ -124,6 +126,7 @@ impl App {
             cached_set,
             config,
             dosbox,
+            games_root_available,
             should_quit: false,
             needs_redraw: false,
             message: None,
@@ -289,6 +292,19 @@ impl App {
             .and_then(|(idx, _)| self.games.get(*idx))
     }
 
+    fn check_games_root(config: &EisodosConfig) -> bool {
+        config
+            .resolved_games_root()
+            .map(|p| {
+                p.is_dir()
+                    && p.read_dir()
+                        .ok()
+                        .and_then(|mut d| d.next())
+                        .is_some()
+            })
+            .unwrap_or(false)
+    }
+
     pub fn launch_selected(&mut self) -> Result<()> {
         let dosbox = match &self.dosbox {
             Some(db) => db,
@@ -298,6 +314,9 @@ impl App {
             }
         };
 
+        // Recheck: drive may have been mounted/unmounted since last check
+        self.games_root_available = Self::check_games_root(&self.config);
+
         let game = match self.selected_game() {
             Some(g) => g,
             None => {
@@ -305,6 +324,12 @@ impl App {
                 return Ok(());
             }
         };
+
+        if !self.games_root_available && !self.cached_set.contains(&game.id) {
+            self.message =
+                Some("Cannot launch: drive is not mounted and game is not cached.".to_string());
+            return Ok(());
+        }
 
         self.exit_tui()?;
 
@@ -480,6 +505,7 @@ impl App {
             self.message = Some(msg);
         }
         self.dosbox = resolve(&self.config);
+        self.games_root_available = Self::check_games_root(&self.config);
         self.refresh_cache_status()?;
         self.filter_games();
         Ok(())
