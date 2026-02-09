@@ -2,7 +2,7 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     prelude::*,
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
 };
 
 use super::app::{App, SettingsForm, SETTINGS_FIELD_COUNT};
@@ -215,8 +215,9 @@ fn render_title(f: &mut Frame, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title("Settings")
-                .border_style(Style::default().fg(Color::Cyan)),
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(Line::from(" Settings ").fg(Color::Cyan).bold()),
         );
     f.render_widget(title, area);
 }
@@ -296,7 +297,8 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(format!(" {} ", label))
+            .border_type(BorderType::Rounded)
+            .title(Line::from(format!(" {} ", label)).fg(if is_focused { Color::Yellow } else { Color::DarkGray }).bold())
             .border_style(border_style);
 
         let paragraph = Paragraph::new(Span::styled(display_text, display_style)).block(block);
@@ -354,8 +356,9 @@ fn render_dosbox_picker(f: &mut Frame, form: &SettingsForm, field_area: Rect) {
     let list = List::new(items).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Select DOSBox ")
-            .border_style(Style::default().fg(Color::Yellow)),
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Color::Yellow))
+            .title(Line::from(" Select DOSBox ").fg(Color::Cyan).bold()),
     );
 
     f.render_widget(list, picker_area);

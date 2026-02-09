@@ -6,7 +6,7 @@ use eisodos_core::{cache::CacheManager, runner, EisodosConfig};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::prelude::*;
-use ratatui::widgets::ListState;
+use ratatui::widgets::{ListState, ScrollbarState};
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
@@ -104,6 +104,7 @@ pub struct App {
     pub(super) sort_order: SortOrder,
     pub(super) show_cached_only: bool,
     pub(super) list_state: ListState,
+    pub(super) scroll_state: ScrollbarState,
     pub(super) screen: Screen,
     pub(super) settings_form: Option<SettingsForm>,
     matcher: Matcher,
@@ -133,6 +134,7 @@ impl App {
             sort_order: SortOrder::TitleAsc,
             show_cached_only: false,
             list_state: ListState::default(),
+            scroll_state: ScrollbarState::default(),
             screen: Screen::Main,
             settings_form: None,
             matcher: Matcher::new(Config::DEFAULT),
@@ -177,6 +179,7 @@ impl App {
     pub fn select(&mut self, index: usize) {
         self.selected = index;
         self.list_state.select(Some(index));
+        self.scroll_state = self.scroll_state.position(index);
     }
 
     pub fn filter_games(&mut self) {
@@ -218,6 +221,8 @@ impl App {
         } else {
             Some(0)
         });
+        self.scroll_state = self.scroll_state.content_length(self.filtered.len());
+        self.scroll_state = self.scroll_state.position(0);
     }
 
     pub fn toggle_cached_filter(&mut self) {
