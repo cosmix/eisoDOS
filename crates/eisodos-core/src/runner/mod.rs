@@ -6,7 +6,9 @@ pub use copy::copy_game;
 pub use dosbox_conf::adapt_conf;
 pub use launch::launch;
 
+use crate::cache::CacheManager;
 use crate::catalog::Game;
+use crate::catalog::GameIndex;
 use crate::resolver::ResolvedDosbox;
 use crate::{EisodosConfig, EisodosError};
 
@@ -47,4 +49,56 @@ pub fn run_game(
     }
 
     Ok(())
+}
+
+/// Re-adapt DOSBox configurations for all cached games.
+///
+/// Iterates every cached game directory, looks up the game in the catalog
+/// to resolve its source path, and regenerates `dosbox_adapted.conf` with
+/// the current eisodos settings (GL scaling, MT-32 MIDI boost, etc.).
+pub fn update_cached_confs(
+    index: &GameIndex,
+    config: &EisodosConfig,
+) -> Result<usize, EisodosError> {
+    let cache_manager = CacheManager::new(config);
+    let cached = cache_manager.list_cached()?;
+
+    if cached.is_empty() {
+        return Ok(0);
+    }
+
+    let games_root = config.resolved_games_root().ok_or_else(|| {
+        EisodosError::Runner("games_root / source_path not configured".to_string())
+    })?;
+
+    let mut updated = 0;
+    for cached_game in &cached {
+        let Some(game) = index.find_by_id(&cached_game.game_id) else {
+            tracing::warn!(
+                "Cached game '{}' not found in catalog, skipping",
+                cached_game.game_id
+            );
+            continue;
+        };
+
+        let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+        let root_folder_normalized = root_folder.replace('\\', "/");
+        let game_source_dir = games_root.join(&root_folder_normalized);
+
+        match dosbox_conf::adapt_conf(
+            &game_source_dir,
+            &cached_game.path,
+            config.mt32_rom_dir.as_deref(),
+        ) {
+            Ok(_) => {
+                tracing::info!("Updated conf for '{}'", game.title);
+                updated += 1;
+            }
+            Err(e) => {
+                tracing::warn!("Failed to update conf for '{}': {}", cached_game.game_id, e);
+            }
+        }
+    }
+
+    Ok(updated)
 }

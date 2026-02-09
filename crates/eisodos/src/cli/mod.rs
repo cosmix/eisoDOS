@@ -51,6 +51,8 @@ pub enum CacheCommand {
         game: String,
     },
     Clear,
+    /// Re-adapt DOSBox configurations for all cached games
+    Update,
 }
 
 pub fn execute(command: Command, config: &EisodosConfig) -> Result<()> {

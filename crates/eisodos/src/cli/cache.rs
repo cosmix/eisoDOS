@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use eisodos_core::cache::CacheManager;
+use eisodos_core::runner;
 use eisodos_core::EisodosConfig;
 use std::io::{self, Write};
 
@@ -57,6 +58,14 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
             } else {
                 println!("Cancelled");
             }
+        }
+        CacheCommand::Update => {
+            let index = config
+                .load_index()
+                .context("Failed to load game catalog")?;
+            let updated = runner::update_cached_confs(&index, config)
+                .context("Failed to update cached configurations")?;
+            println!("Updated {} cached game configuration(s).", updated);
         }
     }
 
