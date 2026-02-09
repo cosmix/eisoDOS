@@ -52,6 +52,9 @@ fn rewrite_paths(
     let mut in_autoexec = false;
     let mut in_midi = false;
     let mut midi_has_mt32_romdir = false;
+    let mut in_sdl = false;
+    let mut sdl_has_gl_scaling = false;
+    let mut saw_sdl = false;
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -69,10 +72,20 @@ fn rewrite_paths(
                 }
             }
 
+            // Inject using_gl_scaling before leaving [sdl] if not already present.
+            if in_sdl && !sdl_has_gl_scaling {
+                result.push_str("using_gl_scaling=true\n");
+            }
+
             in_autoexec = trimmed.eq_ignore_ascii_case("[autoexec]");
             in_midi = trimmed.eq_ignore_ascii_case("[midi]");
+            in_sdl = trimmed.eq_ignore_ascii_case("[sdl]");
             if in_midi {
                 midi_has_mt32_romdir = false;
+            }
+            if in_sdl {
+                sdl_has_gl_scaling = false;
+                saw_sdl = true;
             }
         }
 
@@ -86,6 +99,16 @@ fn rewrite_paths(
             }
         }
 
+        // Track whether using_gl_scaling already exists in [sdl]
+        if in_sdl && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.is_empty()
+        {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("using_gl_scaling") {
+                    sdl_has_gl_scaling = true;
+                }
+            }
+        }
+
         let rewritten = if in_autoexec {
             rewrite_line(line, game_dir, cached_dir)
         } else if let Some(rom_dir) = mt32_rom_dir {
@@ -94,8 +117,46 @@ fn rewrite_paths(
             line.to_string()
         };
 
+        // Force using_gl_scaling=true in [sdl] section
+        let rewritten = if in_sdl
+            && trimmed
+                .split_once('=')
+                .map(|(k, _)| k.trim().eq_ignore_ascii_case("using_gl_scaling"))
+                .unwrap_or(false)
+        {
+            "using_gl_scaling=true".to_string()
+        } else {
+            rewritten
+        };
+
         result.push_str(&rewritten);
         result.push('\n');
+
+        // Inject MIXER MIDI boost after [autoexec] header when MT-32 is configured.
+        // MT-32 emulation output is significantly quieter than wave/digital audio,
+        // so we boost MIDI to compensate. Placed at the start of [autoexec] so
+        // game-specific MIXER commands can still override if needed.
+        if trimmed.eq_ignore_ascii_case("[autoexec]") && mt32_rom_dir.is_some() {
+            result.push_str("@MIXER MIDI 200:200\n");
+        }
+    }
+
+    // Handle end-of-file: inject settings for last section if needed
+    if let (true, Some(rom_dir)) = (in_midi, mt32_rom_dir) {
+        if !midi_has_mt32_romdir {
+            result.push_str(&format!(
+                "mt32.romdir={}\n",
+                rom_dir.to_string_lossy()
+            ));
+        }
+    }
+    if in_sdl && !sdl_has_gl_scaling {
+        result.push_str("using_gl_scaling=true\n");
+    }
+
+    // If [sdl] section never appeared, add one with GL scaling
+    if !saw_sdl {
+        result.push_str("\n[sdl]\nusing_gl_scaling=true\n");
     }
 
     result
@@ -602,5 +663,171 @@ MOUNT C ".\game"
         let adapted = fs::read_to_string(&result).unwrap();
 
         assert!(adapted.contains("mt32.romdir=/home/user/roms/mt32"));
+    }
+
+    #[test]
+    fn test_gl_scaling_forced_true() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[sdl]
+fullscreen=false
+using_gl_scaling=false
+output=opengl
+
+[autoexec]
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        assert!(output.contains("using_gl_scaling=true"));
+        assert!(!output.contains("using_gl_scaling=false"));
+        // Other [sdl] settings preserved
+        assert!(output.contains("fullscreen=false"));
+        assert!(output.contains("output=opengl"));
+    }
+
+    #[test]
+    fn test_gl_scaling_already_true() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[sdl]
+using_gl_scaling=true
+
+[autoexec]
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        let count = output.matches("using_gl_scaling=true").count();
+        assert_eq!(count, 1, "using_gl_scaling should appear exactly once");
+    }
+
+    #[test]
+    fn test_gl_scaling_injected_when_missing() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[sdl]
+fullscreen=false
+output=opengl
+
+[autoexec]
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        assert!(output.contains("using_gl_scaling=true"));
+        assert!(output.contains("fullscreen=false"));
+    }
+
+    #[test]
+    fn test_gl_scaling_added_when_no_sdl_section() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[autoexec]
+c:
+game.exe
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        assert!(output.contains("[sdl]"));
+        assert!(output.contains("using_gl_scaling=true"));
+    }
+
+    #[test]
+    fn test_mixer_midi_boost_with_mt32() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        let input = r#"[sdl]
+fullscreen=false
+
+[midi]
+mt32.romdir=.\mt32
+
+[autoexec]
+@echo off
+MOUNT C ".\game"
+c:
+game.exe
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+
+        // MIXER boost should appear right after [autoexec]
+        let autoexec_pos = output.find("[autoexec]").unwrap();
+        let mixer_pos = output.find("@MIXER MIDI 200:200").unwrap();
+        assert!(mixer_pos > autoexec_pos, "MIXER should come after [autoexec]");
+        // Game commands should come after the MIXER boost
+        let echo_pos = output.find("@echo off").unwrap();
+        assert!(echo_pos > mixer_pos, "@echo off should come after MIXER");
+    }
+
+    #[test]
+    fn test_no_mixer_boost_without_mt32() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[sdl]
+fullscreen=false
+
+[autoexec]
+@echo off
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        assert!(!output.contains("@MIXER"), "No MIXER injection without mt32_rom_dir");
+    }
+
+    #[test]
+    fn test_full_conf_gl_scaling_and_mixer() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let rom_dir = Path::new("/home/user/roms/mt32");
+
+        let input = r#"[sdl]
+fullscreen=false
+using_gl_scaling=false
+output=opengl
+
+[midi]
+mididevice=auto
+
+[mt32]
+romdir=.\mt32
+
+[autoexec]
+@echo off
+MOUNT C ".\game"
+c:
+game.exe
+exit
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+
+        // GL scaling forced true
+        assert!(output.contains("using_gl_scaling=true"));
+        assert!(!output.contains("using_gl_scaling=false"));
+        // MT-32 romdir rewritten
+        assert!(output.contains("romdir=/home/user/roms/mt32"));
+        // DOSBox-X mt32.romdir injected into [midi]
+        assert!(output.contains("mt32.romdir=/home/user/roms/mt32"));
+        // MIXER boost present
+        assert!(output.contains("@MIXER MIDI 200:200"));
+        // Other settings preserved
+        assert!(output.contains("fullscreen=false"));
+        assert!(output.contains("output=opengl"));
+        assert!(output.contains("mididevice=auto"));
     }
 }
