@@ -307,21 +307,46 @@ impl App {
     where
         <B as Backend>::Error: Send + Sync + std::error::Error + 'static,
     {
+        let mut needs_render = true;
+
         loop {
             if self.needs_redraw {
                 terminal.clear()?;
                 self.needs_redraw = false;
+                needs_render = true;
             }
 
-            terminal.draw(|f| super::ui::draw(f, self))?;
+            if needs_render {
+                terminal.draw(|f| super::ui::draw(f, self))?;
+                needs_render = false;
+            }
 
             if self.should_quit {
                 break;
             }
 
+            // Wait up to 250ms for the first event
             if event::poll(Duration::from_millis(250))? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press && super::input::handle_key(self, key)? {
+                // Drain all queued events before rendering — collapses rapid
+                // key repeats (e.g. holding an arrow key) into a single frame.
+                loop {
+                    let ev = event::read()?;
+                    match ev {
+                        Event::Key(key) if key.kind == KeyEventKind::Press => {
+                            needs_render = true;
+                            if super::input::handle_key(self, key)? {
+                                self.should_quit = true;
+                                break;
+                            }
+                        }
+                        Event::Resize(_, _) => {
+                            needs_render = true;
+                        }
+                        _ => {}
+                    }
+                    // Poll with zero timeout — grab the next event only if
+                    // already available, otherwise stop draining and render.
+                    if !event::poll(Duration::ZERO)? {
                         break;
                     }
                 }
