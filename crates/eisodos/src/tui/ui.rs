@@ -1,6 +1,8 @@
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation},
+    widgets::{
+        Block, BorderType, Borders, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
+    },
 };
 
 use super::app::{App, Screen};
@@ -17,6 +19,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.screen {
         Screen::Main => draw_main(f, app),
         Screen::Settings => super::settings::draw_settings(f, app),
+        Screen::ConfigEditor => super::config_editor::draw_config_editor(f, app),
     }
 }
 
@@ -54,7 +57,9 @@ fn render_search_bar(f: &mut Frame, app: &App, area: Rect) {
         )
     } else if app.filtered.is_empty() {
         (
-            Line::from(" Search │ No results ").fg(Color::LightRed).bold(),
+            Line::from(" Search │ No results ")
+                .fg(Color::LightRed)
+                .bold(),
             Color::LightRed,
         )
     } else {
@@ -123,10 +128,7 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 format!("  {} · {} · {}", year, developer, genre)
             };
-            let line2 = Line::from(Span::styled(
-                meta,
-                Style::default().fg(Color::DarkGray),
-            ));
+            let line2 = Line::from(Span::styled(meta, Style::default().fg(Color::DarkGray)));
 
             let bg = if list_idx % 2 == 1 {
                 Color::Indexed(235)
@@ -145,7 +147,11 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
             app.sort_order
         )
     } else {
-        format!(" Games ({}) — Sort: {} ", app.filtered.len(), app.sort_order)
+        format!(
+            " Games ({}) — Sort: {} ",
+            app.filtered.len(),
+            app.sort_order
+        )
     };
 
     let list = List::new(items)
@@ -268,7 +274,10 @@ fn format_game_details_styled(game: &eisodos_core::catalog::Game) -> Vec<Line<'s
         lines.push(Line::from(vec![
             Span::styled("Rating: ", label_style),
             Span::styled(stars, Style::default().fg(Color::Yellow)),
-            Span::styled(format!(" ({:.1}/5.0)", rating), Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!(" ({:.1}/5.0)", rating),
+                Style::default().fg(Color::DarkGray),
+            ),
         ]));
     }
 
@@ -351,7 +360,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let left = Paragraph::new(Line::from(vec![Span::raw(" "), left_span]));
     f.render_widget(left, bottom_chunks[0]);
 
-    let keybindings = "Enter: Launch │ Tab: Sort │ ^F: Cached │ Del: Delete │ F2: Settings │ ^Q: Quit";
+    let keybindings = "Enter: Launch │ Tab: Sort │ ^F: Cached │ Del: Delete │ F2: Settings │ F3: Config │ ^Q: Quit";
     let right = Paragraph::new(Line::from(Span::styled(
         keybindings,
         Style::default().fg(Color::DarkGray),

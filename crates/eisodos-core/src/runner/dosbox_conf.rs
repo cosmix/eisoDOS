@@ -14,19 +14,28 @@ pub fn adapt_conf(
 
     let adapted = rewrite_paths(&content, game_dir, cached_dir, mt32_rom_dir);
 
+    let final_content = match super::dosbox_overrides::read_overrides(cached_dir)? {
+        Some(overrides) if !overrides.is_empty() => {
+            super::dosbox_overrides::merge_overrides(&adapted, &overrides)
+        }
+        _ => adapted,
+    };
+
     let output_path = cached_dir.join("dosbox_adapted.conf");
-    fs::write(&output_path, adapted).map_err(EisodosError::Io)?;
+    fs::write(&output_path, final_content).map_err(EisodosError::Io)?;
 
     Ok(output_path)
 }
 
-fn find_conf_file(dir: &Path) -> Result<PathBuf, EisodosError> {
+pub fn find_conf_file(dir: &Path) -> Result<PathBuf, EisodosError> {
     for entry in fs::read_dir(dir).map_err(EisodosError::Io)? {
         let entry = entry.map_err(EisodosError::Io)?;
         let path = entry.path();
-        // Skip our own adapted conf to always read the original
-        if path.file_name().and_then(|n| n.to_str()) == Some("dosbox_adapted.conf") {
-            continue;
+        // Skip our own adapted conf and overrides file to always read the original
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name == "dosbox_adapted.conf" || name == "dosbox_overrides.conf" {
+                continue;
+            }
         }
         if path
             .extension()
@@ -65,10 +74,7 @@ fn rewrite_paths(
             // a separate [mt32] section. Injecting here ensures DOSBox-X compatibility.
             if let (true, Some(rom_dir)) = (in_midi, mt32_rom_dir) {
                 if !midi_has_mt32_romdir {
-                    result.push_str(&format!(
-                        "mt32.romdir={}\n",
-                        rom_dir.to_string_lossy()
-                    ));
+                    result.push_str(&format!("mt32.romdir={}\n", rom_dir.to_string_lossy()));
                 }
             }
 
@@ -100,8 +106,7 @@ fn rewrite_paths(
         }
 
         // Track whether using_gl_scaling already exists in [sdl]
-        if in_sdl && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.is_empty()
-        {
+        if in_sdl && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.is_empty() {
             if let Some((key, _)) = trimmed.split_once('=') {
                 if key.trim().eq_ignore_ascii_case("using_gl_scaling") {
                     sdl_has_gl_scaling = true;
@@ -144,10 +149,7 @@ fn rewrite_paths(
     // Handle end-of-file: inject settings for last section if needed
     if let (true, Some(rom_dir)) = (in_midi, mt32_rom_dir) {
         if !midi_has_mt32_romdir {
-            result.push_str(&format!(
-                "mt32.romdir={}\n",
-                rom_dir.to_string_lossy()
-            ));
+            result.push_str(&format!("mt32.romdir={}\n", rom_dir.to_string_lossy()));
         }
     }
     if in_sdl && !sdl_has_gl_scaling {
@@ -395,6 +397,21 @@ IMGMOUNT E ".\disc.iso" -t iso
     }
 
     #[test]
+    fn test_find_conf_file_skips_overrides() {
+        let temp_dir = TempDir::new().unwrap();
+        let original_conf = temp_dir.path().join("dosbox.conf");
+        let adapted_conf = temp_dir.path().join("dosbox_adapted.conf");
+        let overrides_conf = temp_dir.path().join("dosbox_overrides.conf");
+
+        fs::write(&original_conf, "[autoexec]\n").unwrap();
+        fs::write(&adapted_conf, "[autoexec]\n").unwrap();
+        fs::write(&overrides_conf, "[sdl]\nfullscreen=true\n").unwrap();
+
+        let found = find_conf_file(temp_dir.path()).unwrap();
+        assert_eq!(found, original_conf);
+    }
+
+    #[test]
     fn test_missing_conf_file() {
         let temp_dir = TempDir::new().unwrap();
 
@@ -498,8 +515,7 @@ cd kyracd
         let output = rewrite_mt32_line("soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
         assert_eq!(output, "soundfont=.\\mt32\\SoundCanvas.sf2");
 
-        let output =
-            rewrite_mt32_line("fluid.soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
+        let output = rewrite_mt32_line("fluid.soundfont=.\\mt32\\SoundCanvas.sf2", rom_dir);
         assert_eq!(output, "fluid.soundfont=.\\mt32\\SoundCanvas.sf2");
     }
 
@@ -632,14 +648,8 @@ mt32.romdir=.\mt32
             rewrite_mt32_line("# mt32.romdir=something", rom_dir),
             "# mt32.romdir=something"
         );
-        assert_eq!(
-            rewrite_mt32_line("[mt32]", rom_dir),
-            "[mt32]"
-        );
-        assert_eq!(
-            rewrite_mt32_line("sbtype=sb16", rom_dir),
-            "sbtype=sb16"
-        );
+        assert_eq!(rewrite_mt32_line("[mt32]", rom_dir), "[mt32]");
+        assert_eq!(rewrite_mt32_line("sbtype=sb16", rom_dir), "sbtype=sb16");
     }
 
     #[test]
@@ -765,7 +775,10 @@ game.exe
         // MIXER boost should appear right after [autoexec]
         let autoexec_pos = output.find("[autoexec]").unwrap();
         let mixer_pos = output.find("@MIXER MIDI 200:200").unwrap();
-        assert!(mixer_pos > autoexec_pos, "MIXER should come after [autoexec]");
+        assert!(
+            mixer_pos > autoexec_pos,
+            "MIXER should come after [autoexec]"
+        );
         // Game commands should come after the MIXER boost
         let echo_pos = output.find("@echo off").unwrap();
         assert!(echo_pos > mixer_pos, "@echo off should come after MIXER");
@@ -786,7 +799,10 @@ c:
 
         let output = rewrite_paths(input, game_dir, cached_dir, None);
 
-        assert!(!output.contains("@MIXER"), "No MIXER injection without mt32_rom_dir");
+        assert!(
+            !output.contains("@MIXER"),
+            "No MIXER injection without mt32_rom_dir"
+        );
     }
 
     #[test]

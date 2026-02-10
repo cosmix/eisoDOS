@@ -10,6 +10,7 @@ use std::io;
 use std::panic;
 
 mod app;
+mod config_editor;
 mod input;
 mod settings;
 mod ui;

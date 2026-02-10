@@ -60,9 +60,7 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
             }
         }
         CacheCommand::Update => {
-            let index = config
-                .load_index()
-                .context("Failed to load game catalog")?;
+            let index = config.load_index().context("Failed to load game catalog")?;
             let updated = runner::update_cached_confs(&index, config)
                 .context("Failed to update cached configurations")?;
             println!("Updated {} cached game configuration(s).", updated);

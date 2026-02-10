@@ -1,0 +1,488 @@
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    prelude::*,
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
+};
+
+use super::app::{App, ConfigEditorState, ConfigField, ConfigFieldType};
+
+pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
+    match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.should_quit = true;
+            return Ok(true);
+        }
+        KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.should_quit = true;
+            return Ok(true);
+        }
+        _ => {}
+    }
+
+    let editor = match app.config_editor.as_mut() {
+        Some(e) => e,
+        None => return Ok(false),
+    };
+
+    if editor.picker_active {
+        return handle_picker(app, key);
+    }
+
+    match key.code {
+        KeyCode::Esc => {
+            app.close_config_editor();
+            Ok(false)
+        }
+
+        KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.save_config_editor()?;
+            Ok(false)
+        }
+
+        KeyCode::F(4) => {
+            app.edit_config_external()?;
+            Ok(false)
+        }
+
+        KeyCode::Up => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if editor.focused > 0 {
+                editor.focused -= 1;
+            } else {
+                editor.focused = editor.fields.len() - 1;
+            }
+            let field_len = editor.fields[editor.focused].value.chars().count();
+            editor.cursor_pos = field_len;
+            adjust_scroll(editor);
+            Ok(false)
+        }
+
+        KeyCode::BackTab => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if editor.focused > 0 {
+                editor.focused -= 1;
+            } else {
+                editor.focused = editor.fields.len() - 1;
+            }
+            let field_len = editor.fields[editor.focused].value.chars().count();
+            editor.cursor_pos = field_len;
+            adjust_scroll(editor);
+            Ok(false)
+        }
+
+        KeyCode::Down | KeyCode::Tab => {
+            let editor = app.config_editor.as_mut().unwrap();
+            editor.focused = (editor.focused + 1) % editor.fields.len();
+            let field_len = editor.fields[editor.focused].value.chars().count();
+            editor.cursor_pos = field_len;
+            adjust_scroll(editor);
+            Ok(false)
+        }
+
+        KeyCode::Enter => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Picker(_)
+            ) {
+                editor.picker_active = true;
+                editor.picker_index = 0;
+            }
+            Ok(false)
+        }
+
+        KeyCode::Left => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Text
+            ) && editor.cursor_pos > 0
+            {
+                editor.cursor_pos -= 1;
+            }
+            Ok(false)
+        }
+
+        KeyCode::Right => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Text
+            ) {
+                let field_len = editor.fields[editor.focused].value.chars().count();
+                if editor.cursor_pos < field_len {
+                    editor.cursor_pos += 1;
+                }
+            }
+            Ok(false)
+        }
+
+        KeyCode::Home => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Text
+            ) {
+                editor.cursor_pos = 0;
+            }
+            Ok(false)
+        }
+
+        KeyCode::End => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Text
+            ) {
+                editor.cursor_pos = editor.fields[editor.focused].value.chars().count();
+            }
+            Ok(false)
+        }
+
+        KeyCode::Backspace => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Text
+            ) && editor.cursor_pos > 0
+            {
+                let idx = editor.focused;
+                let byte_pos = char_byte_index(&editor.fields[idx].value, editor.cursor_pos - 1);
+                let end_pos = char_byte_index(&editor.fields[idx].value, editor.cursor_pos);
+                editor.fields[idx]
+                    .value
+                    .replace_range(byte_pos..end_pos, "");
+                editor.cursor_pos -= 1;
+            }
+            Ok(false)
+        }
+
+        KeyCode::Delete => {
+            let editor = app.config_editor.as_mut().unwrap();
+            let idx = editor.focused;
+            editor.fields[idx].value.clear();
+            editor.cursor_pos = 0;
+            Ok(false)
+        }
+
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let editor = app.config_editor.as_mut().unwrap();
+            if matches!(
+                editor.fields[editor.focused].field_type,
+                ConfigFieldType::Text
+            ) {
+                let idx = editor.focused;
+                let byte_pos = char_byte_index(&editor.fields[idx].value, editor.cursor_pos);
+                editor.fields[idx].value.insert(byte_pos, c);
+                editor.cursor_pos += 1;
+            }
+            Ok(false)
+        }
+
+        _ => Ok(false),
+    }
+}
+
+fn handle_picker(app: &mut App, key: KeyEvent) -> Result<bool> {
+    let editor = app.config_editor.as_mut().unwrap();
+
+    match key.code {
+        KeyCode::Esc => {
+            editor.picker_active = false;
+            Ok(false)
+        }
+
+        KeyCode::Up => {
+            if editor.picker_index > 0 {
+                editor.picker_index -= 1;
+            }
+            Ok(false)
+        }
+
+        KeyCode::Down => {
+            let max_index = if let ConfigFieldType::Picker(ref options) =
+                editor.fields[editor.focused].field_type
+            {
+                options.len().saturating_sub(1)
+            } else {
+                0
+            };
+
+            if editor.picker_index < max_index {
+                editor.picker_index += 1;
+            }
+            Ok(false)
+        }
+
+        KeyCode::Enter => {
+            if let ConfigFieldType::Picker(ref options) = editor.fields[editor.focused].field_type {
+                if let Some(option) = options.get(editor.picker_index) {
+                    let idx = editor.focused;
+                    editor.fields[idx].value = option.to_string();
+                    editor.cursor_pos = editor.fields[idx].value.chars().count();
+                }
+            }
+            editor.picker_active = false;
+            Ok(false)
+        }
+
+        _ => Ok(false),
+    }
+}
+
+fn adjust_scroll(editor: &mut ConfigEditorState) {
+    if editor.focused < editor.scroll_offset {
+        editor.scroll_offset = editor.focused;
+    }
+}
+
+pub fn draw_config_editor(f: &mut Frame, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(6),
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(f.area());
+
+    super::ui::render_logo(f, chunks[0]);
+
+    let editor = match &app.config_editor {
+        Some(e) => e,
+        None => return,
+    };
+
+    render_title(f, editor, chunks[1]);
+    render_form(f, editor, chunks[2]);
+    render_help_bar(f, chunks[3]);
+}
+
+fn render_title(f: &mut Frame, editor: &ConfigEditorState, area: Rect) {
+    let title_text = format!("  Editing: {}", editor.game_title);
+    let variant_text = format!("DOSBox: {} ", editor.dosbox_variant);
+
+    let title = Paragraph::new(title_text).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Color::DarkGray))
+            .title(Line::from(" Config Editor ").fg(Color::Cyan).bold())
+            .title_bottom(
+                Line::from(variant_text)
+                    .fg(Color::Cyan)
+                    .alignment(Alignment::Right),
+            ),
+    );
+    f.render_widget(title, area);
+}
+
+fn render_form(f: &mut Frame, editor: &ConfigEditorState, area: Rect) {
+    let field_height = 3u16;
+    let max_visible = (area.height / 4) as usize;
+
+    let visible_start = editor.scroll_offset;
+    let visible_end = (visible_start + max_visible).min(editor.fields.len());
+
+    let mut constraints = Vec::new();
+    let mut current_group = "";
+
+    for i in visible_start..visible_end {
+        let field = &editor.fields[i];
+        if field.group != current_group {
+            constraints.push(Constraint::Length(1));
+            current_group = field.group;
+        }
+        constraints.push(Constraint::Length(field_height));
+    }
+
+    let field_areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+
+    let mut area_idx = 0;
+    let mut current_group = "";
+
+    for i in visible_start..visible_end {
+        let field = &editor.fields[i];
+
+        if field.group != current_group && area_idx < field_areas.len() {
+            let group_header = Line::from(field.group).fg(Color::Cyan).bold();
+            let paragraph = Paragraph::new(group_header);
+            f.render_widget(paragraph, field_areas[area_idx]);
+            area_idx += 1;
+            current_group = field.group;
+        }
+
+        if area_idx >= field_areas.len() {
+            break;
+        }
+
+        let is_focused = editor.focused == i;
+        render_field(f, editor, field, i, is_focused, field_areas[area_idx]);
+        area_idx += 1;
+    }
+
+    if editor.picker_active && editor.focused >= visible_start && editor.focused < visible_end {
+        let field_offset = compute_field_offset(editor, editor.focused, visible_start);
+        if let Some(field_area) = field_areas.get(field_offset) {
+            render_picker(f, editor, *field_area);
+        }
+    }
+}
+
+fn compute_field_offset(
+    editor: &ConfigEditorState,
+    field_index: usize,
+    visible_start: usize,
+) -> usize {
+    let mut offset = 0;
+    let mut current_group = "";
+
+    for i in visible_start..=field_index.min(editor.fields.len().saturating_sub(1)) {
+        let field = &editor.fields[i];
+        if field.group != current_group {
+            offset += 1;
+            current_group = field.group;
+        }
+        if i == field_index {
+            return offset;
+        }
+        offset += 1;
+    }
+    offset
+}
+
+fn render_field(
+    f: &mut Frame,
+    editor: &ConfigEditorState,
+    field: &ConfigField,
+    _field_index: usize,
+    is_focused: bool,
+    area: Rect,
+) {
+    let border_style = if is_focused {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+
+    let inner_width = area.width.saturating_sub(2) as usize;
+
+    let (display_text, display_style, text_offset) = if field.value.is_empty() {
+        let placeholder = if field.base_value.is_empty() {
+            field.key
+        } else {
+            &field.base_value
+        };
+        (
+            placeholder.to_string(),
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC),
+            0usize,
+        )
+    } else {
+        let char_count = field.value.chars().count();
+        let cursor = if is_focused {
+            editor.cursor_pos.min(char_count)
+        } else {
+            0
+        };
+
+        let offset = if is_focused && cursor >= inner_width {
+            cursor - inner_width + 1
+        } else {
+            0
+        };
+
+        let visible: String = field.value.chars().skip(offset).take(inner_width).collect();
+
+        (visible, Style::default(), offset)
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(
+            Line::from(format!(" {} ", field.label))
+                .fg(if is_focused {
+                    Color::Yellow
+                } else {
+                    Color::DarkGray
+                })
+                .bold(),
+        )
+        .border_style(border_style);
+
+    let paragraph = Paragraph::new(Span::styled(display_text, display_style)).block(block);
+    f.render_widget(paragraph, area);
+
+    if is_focused && !field.value.is_empty() && matches!(field.field_type, ConfigFieldType::Text) {
+        let cursor_x = area.x + 1 + (editor.cursor_pos - text_offset).min(inner_width) as u16;
+        let cursor_y = area.y + 1;
+        f.set_cursor_position(Position::new(cursor_x, cursor_y));
+    }
+}
+
+fn render_picker(f: &mut Frame, editor: &ConfigEditorState, field_area: Rect) {
+    let options = match &editor.fields[editor.focused].field_type {
+        ConfigFieldType::Picker(opts) => opts,
+        _ => return,
+    };
+
+    let picker_height = (options.len() as u16 + 2).min(10);
+    let picker_area = Rect::new(
+        field_area.x + 2,
+        field_area.y + 3,
+        field_area.width.saturating_sub(4),
+        picker_height,
+    );
+
+    if picker_area.y + picker_area.height > f.area().height {
+        return;
+    }
+
+    f.render_widget(Clear, picker_area);
+
+    let items: Vec<ListItem> = options
+        .iter()
+        .enumerate()
+        .map(|(i, option)| {
+            let style = if i == editor.picker_index {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Span::styled(*option, style))
+        })
+        .collect();
+
+    let list = List::new(items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Color::Yellow))
+            .title(Line::from(" Select Value ").fg(Color::Cyan).bold()),
+    );
+
+    f.render_widget(list, picker_area);
+}
+
+fn render_help_bar(f: &mut Frame, area: Rect) {
+    let help = "Tab/Arrows: Navigate | Enter: Picker | Del: Clear | F4: Editor | Ctrl+S: Save | Esc: Cancel";
+    let paragraph = Paragraph::new(Span::styled(help, Style::default().fg(Color::DarkGray)));
+    f.render_widget(paragraph, area);
+}
+
+fn char_byte_index(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
+}

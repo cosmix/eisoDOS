@@ -7,6 +7,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
     match app.screen {
         Screen::Main => handle_main_key(app, key),
         Screen::Settings => super::settings::handle_settings_key(app, key),
+        Screen::ConfigEditor => super::config_editor::handle_config_editor_key(app, key),
     }
 }
 
@@ -84,6 +85,11 @@ fn handle_main_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::F(2) => {
             app.open_settings();
+            Ok(false)
+        }
+
+        KeyCode::F(3) => {
+            app.open_config_editor()?;
             Ok(false)
         }
 

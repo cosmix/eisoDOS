@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use eisodos_core::catalog::{self, Game, GameIndex};
 use eisodos_core::resolver::{self, resolve, ResolvedDosbox};
+use eisodos_core::runner::dosbox_overrides;
 use eisodos_core::{cache::CacheManager, runner, EisodosConfig};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -17,6 +18,7 @@ use std::time::Duration;
 pub(super) enum Screen {
     Main,
     Settings,
+    ConfigEditor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +91,156 @@ impl SettingsForm {
     }
 }
 
+pub(super) struct ConfigEditorState {
+    pub game_title: String,
+    pub game_id: String,
+    pub dosbox_variant: String,
+    pub cached_dir: PathBuf,
+    pub fields: Vec<ConfigField>,
+    pub focused: usize,
+    pub cursor_pos: usize,
+    pub scroll_offset: usize,
+    pub picker_active: bool,
+    pub picker_index: usize,
+}
+
+pub(super) struct ConfigField {
+    pub section: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    pub value: String,
+    pub base_value: String,
+    pub field_type: ConfigFieldType,
+}
+
+pub(super) enum ConfigFieldType {
+    Text,
+    Picker(Vec<&'static str>),
+}
+
+impl ConfigEditorState {
+    pub fn field_definitions() -> Vec<(
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        ConfigFieldType,
+    )> {
+        vec![
+            (
+                "dosbox",
+                "machine",
+                "Machine Type",
+                "Machine & Memory",
+                ConfigFieldType::Picker(vec![
+                    "hercules",
+                    "cga",
+                    "tandy",
+                    "pcjr",
+                    "ega",
+                    "vgaonly",
+                    "svga_s3",
+                    "svga_et3000",
+                    "svga_et4000",
+                    "svga_paradise",
+                    "vesa_nolfb",
+                    "vesa_oldvbe",
+                ]),
+            ),
+            (
+                "dosbox",
+                "memsize",
+                "Memory (MB)",
+                "Machine & Memory",
+                ConfigFieldType::Text,
+            ),
+            (
+                "cpu",
+                "core",
+                "CPU Core",
+                "CPU",
+                ConfigFieldType::Picker(vec!["auto", "dynamic", "normal", "simple", "full"]),
+            ),
+            (
+                "cpu",
+                "cputype",
+                "CPU Type",
+                "CPU",
+                ConfigFieldType::Picker(vec![
+                    "auto",
+                    "386",
+                    "386_slow",
+                    "486_slow",
+                    "pentium_slow",
+                    "386_prefetch",
+                ]),
+            ),
+            ("cpu", "cycles", "CPU Cycles", "CPU", ConfigFieldType::Text),
+            (
+                "render",
+                "frameskip",
+                "Frame Skip",
+                "Display",
+                ConfigFieldType::Text,
+            ),
+            (
+                "render",
+                "aspect",
+                "Aspect Correction",
+                "Display",
+                ConfigFieldType::Picker(vec!["true", "false"]),
+            ),
+            (
+                "render",
+                "scaler",
+                "Scaler",
+                "Display",
+                ConfigFieldType::Picker(vec![
+                    "normal2x",
+                    "normal3x",
+                    "advmame2x",
+                    "advmame3x",
+                    "hq2x",
+                    "hq3x",
+                    "2xsai",
+                    "super2xsai",
+                    "supereagle",
+                    "advinterp2x",
+                    "advinterp3x",
+                    "tv2x",
+                    "tv3x",
+                    "scan2x",
+                    "scan3x",
+                ]),
+            ),
+            (
+                "sdl",
+                "fullscreen",
+                "Fullscreen",
+                "Display",
+                ConfigFieldType::Picker(vec!["true", "false"]),
+            ),
+            (
+                "sblaster",
+                "sbtype",
+                "Sound Blaster",
+                "Sound",
+                ConfigFieldType::Picker(vec![
+                    "sb1", "sb2", "sbpro1", "sbpro2", "sb16", "gb", "none",
+                ]),
+            ),
+            (
+                "gus",
+                "gus",
+                "Gravis Ultrasound",
+                "Sound",
+                ConfigFieldType::Picker(vec!["true", "false"]),
+            ),
+        ]
+    }
+}
+
 pub struct App {
     pub(super) games: Vec<Game>,
     pub(super) filtered: Vec<(usize, u32)>,
@@ -107,6 +259,7 @@ pub struct App {
     pub(super) scroll_state: ScrollbarState,
     pub(super) screen: Screen,
     pub(super) settings_form: Option<SettingsForm>,
+    pub(super) config_editor: Option<ConfigEditorState>,
     matcher: Matcher,
 }
 
@@ -137,6 +290,7 @@ impl App {
             scroll_state: ScrollbarState::default(),
             screen: Screen::Main,
             settings_form: None,
+            config_editor: None,
             matcher: Matcher::new(Config::DEFAULT),
         };
 
@@ -300,13 +454,7 @@ impl App {
     fn check_games_root(config: &EisodosConfig) -> bool {
         config
             .resolved_games_root()
-            .map(|p| {
-                p.is_dir()
-                    && p.read_dir()
-                        .ok()
-                        .and_then(|mut d| d.next())
-                        .is_some()
-            })
+            .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
             .unwrap_or(false)
     }
 
@@ -486,21 +634,23 @@ impl App {
             (Vec::new(), Some("source_path not configured.".to_string()))
         } else {
             match catalog::resolve_xml_path(&self.config.source_path, &self.config.cache_dir) {
-                Ok(xml_path) => match GameIndex::load_or_build(&xml_path, &self.config.index_path)
-                {
-                    Ok(index) => {
-                        let games = index.into_games();
-                        let msg = if games.is_empty() {
-                            Some(
-                                "No games found. Check your source path configuration.".to_string(),
-                            )
-                        } else {
-                            None
-                        };
-                        (games, msg)
+                Ok(xml_path) => {
+                    match GameIndex::load_or_build(&xml_path, &self.config.index_path) {
+                        Ok(index) => {
+                            let games = index.into_games();
+                            let msg = if games.is_empty() {
+                                Some(
+                                    "No games found. Check your source path configuration."
+                                        .to_string(),
+                                )
+                            } else {
+                                None
+                            };
+                            (games, msg)
+                        }
+                        Err(e) => (Vec::new(), Some(format!("Failed to load games: {}", e))),
                     }
-                    Err(e) => (Vec::new(), Some(format!("Failed to load games: {}", e))),
-                },
+                }
                 Err(e) => (Vec::new(), Some(format!("XML catalog: {}", e))),
             }
         };
@@ -533,6 +683,190 @@ impl App {
             crossterm::terminal::EnterAlternateScreen,
             crossterm::event::EnableMouseCapture
         )?;
+        Ok(())
+    }
+
+    pub fn open_config_editor(&mut self) -> Result<()> {
+        let game = match self.selected_game() {
+            Some(g) => g,
+            None => {
+                self.message = Some("No game selected.".to_string());
+                return Ok(());
+            }
+        };
+
+        if !self.cached_set.contains(&game.id) {
+            self.message = Some(format!(
+                "{} is not cached. Cache the game first before editing its config.",
+                game.title
+            ));
+            return Ok(());
+        }
+
+        let cache_manager = CacheManager::new(&self.config);
+        let cached_dir = cache_manager.cache_path(game);
+
+        let dosbox_variant = match &self.dosbox {
+            Some(db) => format!("{}", db.variant),
+            None => "Unknown".to_string(),
+        };
+
+        let base_ini = match runner::dosbox_conf::find_conf_file(&cached_dir) {
+            Ok(conf_path) => {
+                let content = std::fs::read_to_string(&conf_path)
+                    .context("Failed to read base DOSBox config")?;
+                dosbox_overrides::DosboxIni::parse(&content)
+            }
+            Err(_) => dosbox_overrides::DosboxIni::default(),
+        };
+        let overrides = dosbox_overrides::read_overrides(&cached_dir)
+            .context("Failed to read overrides")?
+            .unwrap_or_default();
+
+        let field_defs = ConfigEditorState::field_definitions();
+        let fields: Vec<ConfigField> = field_defs
+            .into_iter()
+            .map(|(section, key, label, group, field_type)| {
+                let base_value = base_ini.get(section, key).unwrap_or_default().to_string();
+                let value = overrides.get(section, key).unwrap_or_default().to_string();
+
+                ConfigField {
+                    section,
+                    key,
+                    label,
+                    group,
+                    value,
+                    base_value,
+                    field_type,
+                }
+            })
+            .collect();
+
+        self.config_editor = Some(ConfigEditorState {
+            game_title: game.title.clone(),
+            game_id: game.id.clone(),
+            dosbox_variant,
+            cached_dir,
+            fields,
+            focused: 0,
+            cursor_pos: 0,
+            scroll_offset: 0,
+            picker_active: false,
+            picker_index: 0,
+        });
+        self.screen = Screen::ConfigEditor;
+        Ok(())
+    }
+
+    pub fn close_config_editor(&mut self) {
+        self.config_editor = None;
+        self.screen = Screen::Main;
+        self.needs_redraw = true;
+    }
+
+    pub fn save_config_editor(&mut self) -> Result<()> {
+        let editor = match &self.config_editor {
+            Some(e) => e,
+            None => return Ok(()),
+        };
+
+        let mut overrides = dosbox_overrides::DosboxIni::default();
+
+        for field in &editor.fields {
+            let trimmed = field.value.trim();
+            if !trimmed.is_empty() {
+                overrides.set(field.section, field.key, trimmed.to_string());
+            }
+        }
+
+        dosbox_overrides::write_overrides(&editor.cached_dir, &overrides)
+            .context("Failed to write overrides")?;
+
+        let games_root = self
+            .config
+            .resolved_games_root()
+            .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
+
+        let game = self
+            .games
+            .iter()
+            .find(|g| g.id == editor.game_id)
+            .ok_or_else(|| anyhow::anyhow!("Game not found in catalog"))?;
+
+        let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+        let root_folder_normalized = root_folder.replace('\\', "/");
+        let game_source_dir = games_root.join(&root_folder_normalized);
+
+        runner::adapt_conf(
+            &game_source_dir,
+            &editor.cached_dir,
+            self.config.mt32_rom_dir.as_deref(),
+        )
+        .context("Failed to re-adapt DOSBox configuration")?;
+
+        self.message = Some("Config overrides saved.".to_string());
+        self.close_config_editor();
+        Ok(())
+    }
+
+    pub fn edit_config_external(&mut self) -> Result<()> {
+        let editor_state = match &self.config_editor {
+            Some(e) => e,
+            None => return Ok(()),
+        };
+
+        let overrides_path = dosbox_overrides::overrides_path(&editor_state.cached_dir);
+
+        if !overrides_path.exists() {
+            let template = "# User overrides\n\n[dosbox]\n\n[cpu]\n\n[render]\n\n[sdl]\n\n[sblaster]\n\n[gus]\n\n";
+            std::fs::write(&overrides_path, template)
+                .context("Failed to create overrides template")?;
+        }
+
+        let editor_cmd = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+
+        self.exit_tui()?;
+
+        let status = std::process::Command::new(&editor_cmd)
+            .arg(&overrides_path)
+            .status()
+            .context("Failed to launch external editor")?;
+
+        self.enter_tui()?;
+        self.needs_redraw = true;
+
+        if status.success() {
+            let games_root = self
+                .config
+                .resolved_games_root()
+                .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
+
+            let game_id = editor_state.game_id.clone();
+            let cached_dir = editor_state.cached_dir.clone();
+
+            let game = self
+                .games
+                .iter()
+                .find(|g| g.id == game_id)
+                .ok_or_else(|| anyhow::anyhow!("Game not found in catalog"))?;
+
+            let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+            let root_folder_normalized = root_folder.replace('\\', "/");
+            let game_source_dir = games_root.join(&root_folder_normalized);
+
+            runner::adapt_conf(
+                &game_source_dir,
+                &cached_dir,
+                self.config.mt32_rom_dir.as_deref(),
+            )
+            .context("Failed to re-adapt DOSBox configuration")?;
+
+            self.close_config_editor();
+            self.open_config_editor()?;
+        } else {
+            self.message = Some("External editor exited with error.".to_string());
+        }
+
         Ok(())
     }
 }

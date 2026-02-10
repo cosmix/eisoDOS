@@ -1,9 +1,10 @@
 pub mod copy;
 pub mod dosbox_conf;
+pub mod dosbox_overrides;
 pub mod launch;
 
 pub use copy::copy_game;
-pub use dosbox_conf::adapt_conf;
+pub use dosbox_conf::{adapt_conf, find_conf_file};
 pub use launch::launch;
 
 use std::path::Path;
@@ -28,11 +29,7 @@ fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
             )))
         };
     }
-    let is_empty = path
-        .read_dir()
-        .map_err(EisodosError::Io)?
-        .next()
-        .is_none();
+    let is_empty = path.read_dir().map_err(EisodosError::Io)?.next().is_none();
     if is_empty {
         return Err(EisodosError::Runner(format!(
             "Games directory is empty: {}. Is the drive mounted?",

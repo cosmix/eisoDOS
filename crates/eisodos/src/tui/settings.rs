@@ -191,8 +191,8 @@ pub fn draw_settings(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(6),  // logo
-            Constraint::Length(3),  // title
+            Constraint::Length(6), // logo
+            Constraint::Length(3), // title
             Constraint::Min(0),    // form area
             Constraint::Length(1), // help bar
         ])
@@ -211,8 +211,8 @@ pub fn draw_settings(f: &mut Frame, app: &mut App) {
 }
 
 fn render_title(f: &mut Frame, area: Rect) {
-    let title = Paragraph::new("  Configure eisodos settings. Press Ctrl+S to save, Esc to cancel.")
-        .block(
+    let title =
+        Paragraph::new("  Configure eisodos settings. Press Ctrl+S to save, Esc to cancel.").block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
@@ -266,15 +266,13 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
         let (display_text, display_style, text_offset) = if field_text.is_empty() && !is_focused {
             (
                 placeholder.to_string(),
-                Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::ITALIC),
                 0usize,
             )
         } else if field_text.is_empty() && is_focused {
-            (
-                String::new(),
-                Style::default(),
-                0usize,
-            )
+            (String::new(), Style::default(), 0usize)
         } else {
             // Viewport: ensure cursor is visible
             let char_count = field_text.chars().count();
@@ -286,11 +284,7 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
                 0
             };
 
-            let visible: String = field_text
-                .chars()
-                .skip(offset)
-                .take(inner_width)
-                .collect();
+            let visible: String = field_text.chars().skip(offset).take(inner_width).collect();
 
             (visible, Style::default(), offset)
         };
@@ -298,7 +292,15 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .title(Line::from(format!(" {} ", label)).fg(if is_focused { Color::Yellow } else { Color::DarkGray }).bold())
+            .title(
+                Line::from(format!(" {} ", label))
+                    .fg(if is_focused {
+                        Color::Yellow
+                    } else {
+                        Color::DarkGray
+                    })
+                    .bold(),
+            )
             .border_style(border_style);
 
         let paragraph = Paragraph::new(Span::styled(display_text, display_style)).block(block);
@@ -366,10 +368,7 @@ fn render_dosbox_picker(f: &mut Frame, form: &SettingsForm, field_area: Rect) {
 
 fn render_help_bar(f: &mut Frame, area: Rect) {
     let help = "Tab/Arrows: Navigate | Enter: Select DOSBox | Ctrl+S: Save | Esc: Cancel";
-    let paragraph = Paragraph::new(Span::styled(
-        help,
-        Style::default().fg(Color::DarkGray),
-    ));
+    let paragraph = Paragraph::new(Span::styled(help, Style::default().fg(Color::DarkGray)));
     f.render_widget(paragraph, area);
 }
 
