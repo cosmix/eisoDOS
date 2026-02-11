@@ -66,11 +66,10 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
     }
 
     // Always ensure game data is extracted (idempotent check inside)
-    let bat_stem = game.application_path.as_deref().and_then(|p| {
-        let normalized = p.replace('\\', "/");
-        let filename = normalized.rsplit('/').next()?.to_string();
-        filename.strip_suffix(".bat").map(|s| s.to_string())
-    });
+    let bat_stem = game
+        .application_path
+        .as_deref()
+        .and_then(application_bat_stem);
 
     if let Err(e) = extract_game_data_zip(games_root, bat_stem.as_deref(), &dest) {
         if !metadata_cached {
@@ -80,6 +79,17 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
     }
 
     Ok(dest)
+}
+
+fn application_bat_stem(application_path: &str) -> Option<String> {
+    let normalized = application_path.replace('\\', "/");
+    let filename = normalized.rsplit('/').next()?;
+    let (stem, ext) = filename.rsplit_once('.')?;
+    if ext.eq_ignore_ascii_case("bat") && !stem.is_empty() {
+        Some(stem.to_string())
+    } else {
+        None
+    }
 }
 
 fn extract_game_metadata(
@@ -411,5 +421,23 @@ mod tests {
         assert!(dest.join("valid.txt").exists());
         // The escape file should NOT exist outside dest
         assert!(!temp_dir.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn test_application_bat_stem_case_insensitive() {
+        assert_eq!(
+            application_bat_stem("./eXo/eXoDOS/!dos/GAME/START.BAT"),
+            Some("START".to_string())
+        );
+        assert_eq!(
+            application_bat_stem(".\\eXo\\eXoDOS\\!dos\\GAME\\launch.Bat"),
+            Some("launch".to_string())
+        );
+    }
+
+    #[test]
+    fn test_application_bat_stem_non_bat_returns_none() {
+        assert!(application_bat_stem("./eXo/eXoDOS/!dos/GAME/README.TXT").is_none());
+        assert!(application_bat_stem("./eXo/eXoDOS/!dos/GAME/LAUNCH").is_none());
     }
 }
