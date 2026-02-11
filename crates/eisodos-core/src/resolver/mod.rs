@@ -1,9 +1,14 @@
+#[cfg(target_os = "linux")]
 pub mod flatpak;
 pub mod native;
+#[cfg(target_os = "linux")]
 pub mod snap;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -108,11 +113,17 @@ fn collect_all_dosbox() -> Vec<ResolvedDosbox> {
     let mut results = Vec::new();
 
     results.extend(native::discover());
+
+    #[cfg(target_os = "linux")]
     results.extend(flatpak::discover());
+    #[cfg(target_os = "linux")]
     results.extend(snap::discover());
 
     #[cfg(target_os = "macos")]
     results.extend(macos::discover());
+
+    #[cfg(target_os = "windows")]
+    results.extend(windows::discover());
 
     results
 }

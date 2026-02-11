@@ -8,7 +8,7 @@
 ## Language & Edition
 
 - Rust 2021 edition
-- Target platforms: Linux and macOS (no Windows)
+- Target platforms: Linux, macOS, and Windows
 
 ## Error Handling
 

@@ -3,6 +3,12 @@ use std::path::{Path, PathBuf};
 
 use crate::EisodosError;
 
+/// Converts a Path to a string with forward slashes for DOSBox conf files.
+/// DOSBox expects forward slashes even on Windows.
+fn path_to_dosbox_string(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 pub fn adapt_conf(
     game_dir: &Path,
     cached_dir: &Path,
@@ -74,7 +80,7 @@ fn rewrite_paths(
             // a separate [mt32] section. Injecting here ensures DOSBox-X compatibility.
             if let (true, Some(rom_dir)) = (in_midi, mt32_rom_dir) {
                 if !midi_has_mt32_romdir {
-                    result.push_str(&format!("mt32.romdir={}\n", rom_dir.to_string_lossy()));
+                    result.push_str(&format!("mt32.romdir={}\n", path_to_dosbox_string(rom_dir)));
                 }
             }
 
@@ -149,7 +155,7 @@ fn rewrite_paths(
     // Handle end-of-file: inject settings for last section if needed
     if let (true, Some(rom_dir)) = (in_midi, mt32_rom_dir) {
         if !midi_has_mt32_romdir {
-            result.push_str(&format!("mt32.romdir={}\n", rom_dir.to_string_lossy()));
+            result.push_str(&format!("mt32.romdir={}\n", path_to_dosbox_string(rom_dir)));
         }
     }
     if in_sdl && !sdl_has_gl_scaling {
@@ -188,7 +194,7 @@ fn rewrite_mt32_line(line: &str, rom_dir: &Path) -> String {
 
     match key_lower.as_str() {
         "mt32.romdir" | "romdir" => {
-            format!("{}={}", key.trim(), rom_dir.to_string_lossy())
+            format!("{}={}", key.trim(), path_to_dosbox_string(rom_dir))
         }
         _ => line.to_string(),
     }
@@ -295,7 +301,7 @@ fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String
         base_dir.join(cleaned)
     };
 
-    result_path.to_string_lossy().to_string()
+    path_to_dosbox_string(&result_path)
 }
 
 #[cfg(test)]
@@ -325,11 +331,11 @@ exit
 
         assert!(output.contains(&format!(
             r#"MOUNT C "{}""#,
-            cached_dir.join("game").display()
+            path_to_dosbox_string(&cached_dir.join("game"))
         )));
         assert!(output.contains(&format!(
             r#"IMGMOUNT D "{}""#,
-            cached_dir.join("cd.iso").display()
+            path_to_dosbox_string(&cached_dir.join("cd.iso"))
         )));
     }
 
@@ -342,7 +348,10 @@ exit
 
         let output = rewrite_line(input, game_dir, cached_dir);
 
-        assert!(output.contains(&format!(r#""{}""#, game_dir.join("data").display())));
+        assert!(output.contains(&format!(
+            r#""{}""#,
+            path_to_dosbox_string(&game_dir.join("data"))
+        )));
     }
 
     #[test]
@@ -373,15 +382,15 @@ IMGMOUNT E ".\disc.iso" -t iso
 
         assert!(output.contains(&format!(
             r#"MOUNT C "{}""#,
-            cached_dir.join("game1").display()
+            path_to_dosbox_string(&cached_dir.join("game1"))
         )));
         assert!(output.contains(&format!(
             r#"MOUNT D "{}""#,
-            cached_dir.join("game2").display()
+            path_to_dosbox_string(&cached_dir.join("game2"))
         )));
         assert!(output.contains(&format!(
             r#"IMGMOUNT E "{}""#,
-            cached_dir.join("disc.iso").display()
+            path_to_dosbox_string(&cached_dir.join("disc.iso"))
         )));
     }
 
@@ -449,7 +458,7 @@ exit
         let adapted = fs::read_to_string(&result).unwrap();
         assert!(adapted.contains(&format!(
             r#"MOUNT C "{}""#,
-            cached_dir.join("game").display()
+            path_to_dosbox_string(&cached_dir.join("game"))
         )));
     }
 
@@ -469,11 +478,11 @@ cd kyracd
 
         assert!(output.contains(&format!(
             "mount c {}",
-            cached_dir.join("eXoDOS/kyra1").display()
+            path_to_dosbox_string(&cached_dir.join("eXoDOS/kyra1"))
         )));
         assert!(output.contains(&format!(
             r#"imgmount d "{}""#,
-            cached_dir.join("eXoDOS/kyra1/cd/file.cue").display()
+            path_to_dosbox_string(&cached_dir.join("eXoDOS/kyra1/cd/file.cue"))
         )));
     }
 
@@ -566,7 +575,7 @@ c:
         // autoexec paths should still be rewritten normally
         assert!(output.contains(&format!(
             "mount c {}",
-            cached_dir.join("eXoDOS/dune").display()
+            path_to_dosbox_string(&cached_dir.join("eXoDOS/dune"))
         )));
     }
 

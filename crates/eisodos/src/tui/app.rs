@@ -82,10 +82,22 @@ impl SettingsForm {
 
     pub fn field_placeholder(index: usize) -> &'static str {
         match index {
-            0 => "/path/to/eXoDOS",
+            0 => {
+                if cfg!(target_os = "windows") {
+                    "Z:\\eXoDOS"
+                } else {
+                    "/path/to/eXoDOS"
+                }
+            }
             1 => "leave empty to auto-detect from source path",
             2 => "auto-detect (or type dosbox-x, staging, dosbox)",
-            3 => "/path/to/mt32/roms",
+            3 => {
+                if cfg!(target_os = "windows") {
+                    "C:\\Users\\you\\mt32-roms"
+                } else {
+                    "/path/to/mt32/roms"
+                }
+            }
             _ => "",
         }
     }
@@ -848,7 +860,15 @@ impl App {
                 .context("Failed to create overrides template")?;
         }
 
-        let editor_cmd = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+        let editor_cmd = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_else(|_| {
+                if cfg!(target_os = "windows") {
+                    "notepad".to_string()
+                } else {
+                    "vi".to_string()
+                }
+            });
 
         self.exit_tui()?;
 

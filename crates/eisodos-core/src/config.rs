@@ -32,13 +32,13 @@ impl Default for EisodosConfig {
         let cache_dir = match &dirs {
             Some(d) => d.cache_dir().to_path_buf(),
             None => {
-                let home = match std::env::var("HOME") {
-                    Ok(h) => PathBuf::from(h),
-                    Err(_) => {
-                        eprintln!("Warning: $HOME is not set, using /tmp as fallback (insecure)");
-                        PathBuf::from("/tmp/eisodos-fallback")
-                    }
-                };
+                let home = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        eprintln!("Warning: home directory not found, using temp dir as fallback");
+                        std::env::temp_dir().join("eisodos-fallback")
+                    });
                 home.join(".cache").join("eisodos")
             }
         };
@@ -70,13 +70,13 @@ impl EisodosConfig {
         match dirs {
             Some(d) => d.config_dir().join("config.toml"),
             None => {
-                let home = match std::env::var("HOME") {
-                    Ok(h) => PathBuf::from(h),
-                    Err(_) => {
-                        eprintln!("Warning: $HOME is not set, using /tmp as fallback (insecure)");
-                        PathBuf::from("/tmp/eisodos-fallback")
-                    }
-                };
+                let home = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        eprintln!("Warning: home directory not found, using temp dir as fallback");
+                        std::env::temp_dir().join("eisodos-fallback")
+                    });
                 home.join(".config").join("eisodos").join("config.toml")
             }
         }

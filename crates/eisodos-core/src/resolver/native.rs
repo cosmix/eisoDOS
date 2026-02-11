@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
@@ -30,17 +29,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
 }
 
 fn find_in_path(binary_name: &str) -> Option<PathBuf> {
-    let output = Command::new("which").arg(binary_name).output().ok()?;
-
-    if output.status.success() {
-        let path_str = String::from_utf8(output.stdout).ok()?;
-        let path_str = path_str.trim();
-        if !path_str.is_empty() {
-            return Some(PathBuf::from(path_str));
-        }
-    }
-
-    None
+    which::which(binary_name).ok()
 }
 
 #[cfg(test)]
