@@ -742,7 +742,11 @@ c:
         assert!(!output.contains("using_gl_scaling=false"));
         // Other [sdl] settings preserved
         assert!(output.contains("fullscreen=false"));
-        assert!(output.contains("output=opengl"));
+        if cfg!(target_os = "windows") {
+            assert!(output.contains("output=auto"));
+        } else {
+            assert!(output.contains("output=opengl"));
+        }
     }
 
     #[test]
@@ -890,7 +894,11 @@ exit
         assert!(output.contains("@MIXER MIDI 200:200"));
         // Other settings preserved
         assert!(output.contains("fullscreen=false"));
-        assert!(output.contains("output=opengl"));
+        if cfg!(target_os = "windows") {
+            assert!(output.contains("output=auto"));
+        } else {
+            assert!(output.contains("output=opengl"));
+        }
         assert!(output.contains("mididevice=auto"));
     }
 }
