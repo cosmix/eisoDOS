@@ -108,6 +108,9 @@ fn render_main_area(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
+    // Content width: area minus borders (2) and highlight symbol (2)
+    let content_width = (area.width as usize).saturating_sub(4);
+
     let items: Vec<ListItem> = app
         .filtered
         .iter()
@@ -134,22 +137,41 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
             let developer = game.developer.as_deref().unwrap_or("Unknown");
             let genre = game.genre.as_deref().unwrap_or("");
 
-            let line1 = Line::from(vec![
-                Span::styled(icon, icon_style),
-                Span::styled(&game.title, title_style),
-            ]);
+            let line1 = if app.show_cached_only {
+                if let Some(&size_bytes) = app.cache_sizes.get(&game.id) {
+                    let size_str = format_size(size_bytes);
+                    let icon_w = 2;
+                    let size_w = size_str.chars().count();
+                    // Reserve space for icon + at least 1 gap char + size
+                    let title_max = content_width.saturating_sub(icon_w + size_w + 1);
+                    let title_truncated: String = game.title.chars().take(title_max).collect();
+                    let title_w = title_truncated.chars().count();
+                    let pad = content_width.saturating_sub(icon_w + title_w + size_w);
 
-            let mut meta = if genre.is_empty() {
+                    Line::from(vec![
+                        Span::styled(icon, icon_style),
+                        Span::styled(title_truncated, title_style),
+                        Span::raw(" ".repeat(pad)),
+                        Span::styled(size_str, Style::default().fg(Color::Yellow)),
+                    ])
+                } else {
+                    Line::from(vec![
+                        Span::styled(icon, icon_style),
+                        Span::styled(game.title.clone(), title_style),
+                    ])
+                }
+            } else {
+                Line::from(vec![
+                    Span::styled(icon, icon_style),
+                    Span::styled(game.title.clone(), title_style),
+                ])
+            };
+
+            let meta = if genre.is_empty() {
                 format!("  {} · {}", year, developer)
             } else {
                 format!("  {} · {} · {}", year, developer, genre)
             };
-            if app.show_cached_only {
-                if let Some(&size) = app.cache_sizes.get(&game.id) {
-                    meta.push_str(" · ");
-                    meta.push_str(&format_size(size));
-                }
-            }
             let line2 = Line::from(Span::styled(meta, Style::default().fg(Color::DarkGray)));
 
             let bg = if list_idx % 2 == 1 {
