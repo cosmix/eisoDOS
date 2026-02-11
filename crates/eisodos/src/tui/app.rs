@@ -554,13 +554,38 @@ impl App {
             return Ok(());
         }
 
+        let is_cached = self.cached_set.contains(&game.id);
+
         self.exit_tui()?;
 
-        println!("Launching: {}", game.title);
-        match runner::run_game(game, &self.config, dosbox) {
-            Ok(_) => println!("Game exited successfully."),
+        if !is_cached {
+            println!("Downloading: {}", game.title);
+        }
+
+        match runner::prepare_game(game, &self.config) {
+            Ok(prepared) => {
+                println!("Launching: {}", game.title);
+                match runner::launch_game(&prepared, dosbox) {
+                    Ok(status) => {
+                        if status.success() {
+                            println!("Game exited successfully.");
+                        } else {
+                            eprintln!(
+                                "Game exited with status: {}",
+                                status
+                                    .code()
+                                    .map_or("unknown".to_string(), |c| c.to_string())
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Error launching game: {}", e);
+                        self.message = Some(format!("Launch error: {}", e));
+                    }
+                }
+            }
             Err(e) => {
-                eprintln!("Error launching game: {}", e);
+                eprintln!("Error preparing game: {}", e);
                 self.message = Some(format!("Launch error: {}", e));
             }
         }

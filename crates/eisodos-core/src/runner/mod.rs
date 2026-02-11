@@ -7,13 +7,24 @@ pub use copy::copy_game;
 pub use dosbox_conf::{adapt_conf, find_conf_file};
 pub use launch::launch;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 
 use crate::cache::CacheManager;
 use crate::catalog::Game;
 use crate::catalog::GameIndex;
 use crate::resolver::ResolvedDosbox;
 use crate::{EisodosConfig, EisodosError};
+
+/// Result of preparing a game for launch.
+pub struct PreparedGame {
+    /// Path to the adapted DOSBox configuration file.
+    pub conf_path: PathBuf,
+    /// Path to the cached game directory (working directory for DOSBox).
+    pub cached_dir: PathBuf,
+    /// Whether game files were freshly copied/extracted (vs already cached).
+    pub was_downloaded: bool,
+}
 
 fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
     if !path.is_dir() {
@@ -39,17 +50,16 @@ fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
     Ok(())
 }
 
-pub fn run_game(
-    game: &Game,
-    config: &EisodosConfig,
-    dosbox: &ResolvedDosbox,
-) -> Result<(), EisodosError> {
+/// Prepare a game for launch: validate paths, copy/extract game files, adapt DOSBox config.
+pub fn prepare_game(game: &Game, config: &EisodosConfig) -> Result<PreparedGame, EisodosError> {
     let games_root = config.resolved_games_root().ok_or_else(|| {
         EisodosError::Runner("games_root / source_path not configured".to_string())
     })?;
 
     let cache_manager = CacheManager::new(config);
-    if !cache_manager.is_cached(game) {
+    let was_cached = cache_manager.is_cached(game);
+
+    if !was_cached {
         validate_games_root(games_root)?;
     }
 
@@ -67,8 +77,30 @@ pub fn run_game(
         config.mt32_rom_dir.as_deref(),
     )?;
 
-    tracing::info!("Launching {} for '{}'", dosbox.variant, game.title);
-    let status = launch::launch(dosbox, &conf_path, &cached_dir)?;
+    Ok(PreparedGame {
+        conf_path,
+        cached_dir,
+        was_downloaded: !was_cached,
+    })
+}
+
+/// Launch a previously prepared game with the given DOSBox installation.
+pub fn launch_game(
+    prepared: &PreparedGame,
+    dosbox: &ResolvedDosbox,
+) -> Result<ExitStatus, EisodosError> {
+    tracing::info!("Launching {}", dosbox.variant);
+    launch::launch(dosbox, &prepared.conf_path, &prepared.cached_dir)
+}
+
+/// Convenience wrapper: prepare and launch a game in one call.
+pub fn run_game(
+    game: &Game,
+    config: &EisodosConfig,
+    dosbox: &ResolvedDosbox,
+) -> Result<(), EisodosError> {
+    let prepared = prepare_game(game, config)?;
+    let status = launch_game(&prepared, dosbox)?;
 
     if status.success() {
         tracing::info!("Game '{}' exited successfully", game.title);

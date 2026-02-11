@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use eisodos_core::cache::CacheManager;
 use eisodos_core::{resolver, runner, EisodosConfig};
 
 pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
@@ -17,8 +18,21 @@ pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
         )
     })?;
 
+    let cache_manager = CacheManager::new(config);
+    if !cache_manager.is_cached(game) {
+        println!("Downloading '{}'...", game.title);
+    }
+
+    let prepared = runner::prepare_game(game, config).context("Failed to prepare game")?;
+
     println!("Running '{}' with {}...", game.title, dosbox.variant);
-    runner::run_game(game, config, &dosbox).context("Failed to run game")?;
+    let status = runner::launch_game(&prepared, &dosbox).context("Failed to launch game")?;
+
+    if !status.success() {
+        if let Some(code) = status.code() {
+            eprintln!("DOSBox exited with status {}", code);
+        }
+    }
 
     Ok(())
 }
