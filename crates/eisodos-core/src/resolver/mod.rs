@@ -62,6 +62,35 @@ pub struct ResolvedDosbox {
 }
 
 pub fn resolve(config: &EisodosConfig) -> Option<ResolvedDosbox> {
+    // Highest priority: explicit dosbox_path from config
+    if let Some(ref path) = config.dosbox_path {
+        if !path.as_os_str().is_empty() && path.exists() {
+            let filename = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            let variant = if filename.contains("dosbox-x") || filename.contains("dosboxx") {
+                DosboxVariant::DosboxX
+            } else if filename.contains("dosbox-staging") || filename.contains("dosbox staging") {
+                DosboxVariant::Staging
+            } else {
+                DosboxVariant::Classic
+            };
+            tracing::debug!(
+                "Using user-configured DOSBox path: {} (inferred {})",
+                path.display(),
+                variant
+            );
+            return Some(ResolvedDosbox {
+                path: path.clone(),
+                variant,
+                launch_cmd: vec![path.to_string_lossy().to_string()],
+                source: DosboxSource::Native,
+            });
+        }
+    }
+
     let all_dosbox = collect_all_dosbox();
 
     // If user has a preference, try to match it

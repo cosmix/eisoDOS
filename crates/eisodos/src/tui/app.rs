@@ -57,7 +57,7 @@ impl fmt::Display for SortOrder {
     }
 }
 
-pub(super) const SETTINGS_FIELD_COUNT: usize = 4;
+pub(super) const SETTINGS_FIELD_COUNT: usize = 5;
 
 pub(super) struct SettingsForm {
     pub fields: [String; SETTINGS_FIELD_COUNT],
@@ -76,6 +76,7 @@ impl SettingsForm {
             1 => "Games Root (optional)",
             2 => "Preferred DOSBox",
             3 => "MT-32 ROM Dir (optional)",
+            4 => "DOSBox Path (optional)",
             _ => "",
         }
     }
@@ -90,12 +91,19 @@ impl SettingsForm {
                 }
             }
             1 => "leave empty to auto-detect from source path",
-            2 => "auto-detect (or type dosbox-x, staging, dosbox)",
+            2 => "press Enter to select",
             3 => {
                 if cfg!(target_os = "windows") {
                     "C:\\Users\\you\\mt32-roms"
                 } else {
                     "/path/to/mt32/roms"
+                }
+            }
+            4 => {
+                if cfg!(target_os = "windows") {
+                    "C:\\DOSBox-X\\dosbox-x.exe"
+                } else {
+                    "/usr/bin/dosbox-x"
                 }
             }
             _ => "",
@@ -576,18 +584,17 @@ impl App {
     }
 
     pub fn open_settings(&mut self) {
-        let detected: Vec<(String, String)> = resolver::resolve_all(&self.config)
-            .iter()
-            .map(|db| {
-                let label = format!("{} ({})", db.variant, db.source);
-                let value = match db.variant {
-                    resolver::DosboxVariant::DosboxX => "dosbox-x".to_string(),
-                    resolver::DosboxVariant::Staging => "dosbox-staging".to_string(),
-                    resolver::DosboxVariant::Classic => "dosbox".to_string(),
-                };
-                (label, value)
-            })
-            .collect();
+        let mut detected: Vec<(String, String)> =
+            vec![("Auto-detect (recommended)".to_string(), String::new())];
+        detected.extend(resolver::resolve_all(&self.config).iter().map(|db| {
+            let label = format!("{} ({})", db.variant, db.source);
+            let value = match db.variant {
+                resolver::DosboxVariant::DosboxX => "dosbox-x".to_string(),
+                resolver::DosboxVariant::Staging => "dosbox-staging".to_string(),
+                resolver::DosboxVariant::Classic => "dosbox".to_string(),
+            };
+            (label, value)
+        }));
 
         let fields = [
             self.config.source_path.display().to_string(),
@@ -599,6 +606,11 @@ impl App {
             self.config.preferred_dosbox.clone().unwrap_or_default(),
             self.config
                 .mt32_rom_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            self.config
+                .dosbox_path
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
@@ -652,6 +664,11 @@ impl App {
             None
         } else {
             Some(PathBuf::from(form.fields[3].trim()))
+        };
+        self.config.dosbox_path = if form.fields[4].trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(form.fields[4].trim()))
         };
 
         self.config.save().context("Failed to save config")?;

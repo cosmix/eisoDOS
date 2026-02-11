@@ -82,6 +82,41 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         }
     }
 
+    // Check common drive-root installation paths (e.g. C:\DOSBox-X)
+    let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    let drive_root = PathBuf::from(&system_drive);
+
+    let drive_root_paths = [
+        ("DOSBox-X", "dosbox-x.exe", DosboxVariant::DosboxX),
+        ("DOSBox Staging", "dosbox.exe", DosboxVariant::Staging),
+        ("DOSBox", "DOSBox.exe", DosboxVariant::Classic),
+    ];
+
+    for (dir_name, exe_name, variant) in drive_root_paths {
+        let exe_path = drive_root.join(dir_name).join(exe_name);
+
+        // Skip if we already found this exact path via the env-var search
+        if results.iter().any(|r| r.path == exe_path) {
+            continue;
+        }
+
+        if exe_path.exists() {
+            tracing::debug!("Found {} at {} (drive root)", variant, exe_path.display());
+            results.push(ResolvedDosbox {
+                path: exe_path.clone(),
+                variant,
+                launch_cmd: vec![exe_path.to_string_lossy().to_string()],
+                source: DosboxSource::Native,
+            });
+        } else {
+            tracing::debug!(
+                "No {} found at {} (checked drive root)",
+                variant,
+                exe_path.display()
+            );
+        }
+    }
+
     results
 }
 

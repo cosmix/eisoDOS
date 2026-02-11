@@ -114,6 +114,9 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Backspace => {
             let form = app.settings_form.as_mut().unwrap();
+            if form.focused == 2 {
+                return Ok(false);
+            }
             if form.cursor_pos > 0 {
                 let idx = form.focused;
                 let byte_pos = char_byte_index(&form.fields[idx], form.cursor_pos - 1);
@@ -126,6 +129,9 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Delete => {
             let form = app.settings_form.as_mut().unwrap();
+            if form.focused == 2 {
+                return Ok(false);
+            }
             let idx = form.focused;
             let len = form.fields[idx].chars().count();
             if form.cursor_pos < len {
@@ -138,6 +144,14 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             let form = app.settings_form.as_mut().unwrap();
+            // DOSBox preference field is picker-only — auto-open picker on any char key
+            if form.focused == 2 {
+                if !form.detected_dosbox.is_empty() {
+                    form.dosbox_picking = true;
+                    form.dosbox_pick_index = 0;
+                }
+                return Ok(false);
+            }
             let idx = form.focused;
             let byte_pos = char_byte_index(&form.fields[idx], form.cursor_pos);
             form.fields[idx].insert(byte_pos, c);

@@ -348,6 +348,7 @@ mod tests {
             preferred_dosbox: None,
             games_root: None,
             mt32_rom_dir: None,
+            dosbox_path: None,
         };
 
         let game = Game {

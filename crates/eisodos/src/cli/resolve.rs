@@ -41,6 +41,13 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
     println!("{}", SEPARATOR);
     println!();
 
+    if let Some(ref dosbox_path) = config.dosbox_path {
+        println!(
+            "DOSBox path:      {} (user-configured)",
+            dosbox_path.display()
+        );
+    }
+
     if let Some(ref pref) = config.preferred_dosbox {
         println!("Preferred DOSBox: {}", pref);
         if selected.is_none() {
@@ -49,7 +56,7 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
                 pref
             );
         }
-    } else {
+    } else if config.dosbox_path.is_none() {
         println!("No preferred DOSBox set (using priority: DOSBox-X > Staging > Classic)");
     }
 

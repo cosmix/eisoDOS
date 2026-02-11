@@ -24,6 +24,9 @@ pub struct EisodosConfig {
     /// rewritten to point here, enabling MT-32 sound in games.
     #[serde(default)]
     pub mt32_rom_dir: Option<PathBuf>,
+    /// Explicit path to a DOSBox executable. When set, skips auto-detection entirely.
+    #[serde(default)]
+    pub dosbox_path: Option<PathBuf>,
 }
 
 impl Default for EisodosConfig {
@@ -52,6 +55,7 @@ impl Default for EisodosConfig {
             preferred_dosbox: None,
             games_root: None,
             mt32_rom_dir: None,
+            dosbox_path: None,
         }
     }
 }
@@ -203,6 +207,7 @@ mod tests {
             preferred_dosbox: None,
             games_root: None,
             mt32_rom_dir: None,
+            dosbox_path: None,
         };
 
         assert!(!cache_dir.exists());
@@ -227,6 +232,7 @@ mod tests {
             preferred_dosbox: None,
             games_root: Some(games_root.clone()),
             mt32_rom_dir: None,
+            dosbox_path: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(games_root.as_path()));
@@ -244,6 +250,7 @@ mod tests {
             preferred_dosbox: None,
             games_root: None,
             mt32_rom_dir: None,
+            dosbox_path: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(source.as_path()));
@@ -258,6 +265,7 @@ mod tests {
             preferred_dosbox: None,
             games_root: None,
             mt32_rom_dir: None,
+            dosbox_path: None,
         };
 
         assert!(config.resolved_games_root().is_none());
