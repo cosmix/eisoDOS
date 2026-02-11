@@ -59,7 +59,17 @@ impl TryFrom<GameXml> for Game {
 
         // Validate root_folder doesn't contain path traversal
         if let Some(ref folder) = xml.root_folder {
-            if folder.contains('\0') || folder.split(['/', '\\']).any(|c| c == "..") {
+            let normalized = folder.replace('\\', "/");
+            let has_windows_drive_prefix = normalized.len() >= 2
+                && normalized.as_bytes()[1] == b':'
+                && normalized.as_bytes()[0].is_ascii_alphabetic();
+            let is_rooted = normalized.starts_with('/');
+
+            if folder.contains('\0')
+                || folder.split(['/', '\\']).any(|c| c == "..")
+                || is_rooted
+                || has_windows_drive_prefix
+            {
                 return Err("Game root_folder contains path traversal");
             }
         }
@@ -341,6 +351,50 @@ mod tests {
     <ID>game1</ID>
     <Title>Traversal Game</Title>
     <RootFolder>foo/../../../etc</RootFolder>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <RootFolder>normal/path</RootFolder>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_root_folder_rejects_absolute_path() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Absolute Path Game</Title>
+    <RootFolder>/var/tmp/game</RootFolder>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <RootFolder>normal/path</RootFolder>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_root_folder_rejects_windows_drive_path() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Drive Path Game</Title>
+    <RootFolder>C:\Games\Dangerous</RootFolder>
   </Game>
   <Game>
     <ID>game2</ID>
