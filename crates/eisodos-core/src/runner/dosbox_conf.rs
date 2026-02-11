@@ -70,6 +70,8 @@ fn rewrite_paths(
     let mut in_sdl = false;
     let mut sdl_has_gl_scaling = false;
     let mut sdl_has_fullscreen = false;
+    let mut sdl_has_output = false;
+    let force_output_auto = cfg!(target_os = "windows");
     let mut saw_sdl = false;
 
     for line in content.lines() {
@@ -92,6 +94,9 @@ fn rewrite_paths(
             if in_sdl && !sdl_has_gl_scaling {
                 result.push_str("using_gl_scaling=true\n");
             }
+            if in_sdl && force_output_auto && !sdl_has_output {
+                result.push_str("output=auto\n");
+            }
 
             in_autoexec = trimmed.eq_ignore_ascii_case("[autoexec]");
             in_midi = trimmed.eq_ignore_ascii_case("[midi]");
@@ -102,6 +107,7 @@ fn rewrite_paths(
             if in_sdl {
                 sdl_has_gl_scaling = false;
                 sdl_has_fullscreen = false;
+                sdl_has_output = false;
                 saw_sdl = true;
             }
         }
@@ -126,6 +132,9 @@ fn rewrite_paths(
                 if k.eq_ignore_ascii_case("fullscreen") {
                     sdl_has_fullscreen = true;
                 }
+                if k.eq_ignore_ascii_case("output") {
+                    sdl_has_output = true;
+                }
             }
         }
 
@@ -137,9 +146,9 @@ fn rewrite_paths(
             line.to_string()
         };
 
-        // Force fullscreen=false and using_gl_scaling=true in [sdl] section.
-        // Windowed mode is the safe default — users can toggle fullscreen
-        // inside DOSBox (Alt+Enter) or override via the per-game config editor.
+        // Force safe defaults in [sdl] section: fullscreen=false (windowed mode),
+        // using_gl_scaling=true, and output=auto on Windows (lets DOSBox-X pick
+        // Direct3D instead of OpenGL which causes black screens on some GPUs).
         let rewritten = if in_sdl {
             if let Some((k, _)) = trimmed.split_once('=') {
                 let k = k.trim();
@@ -147,6 +156,8 @@ fn rewrite_paths(
                     "fullscreen=false".to_string()
                 } else if k.eq_ignore_ascii_case("using_gl_scaling") {
                     "using_gl_scaling=true".to_string()
+                } else if force_output_auto && k.eq_ignore_ascii_case("output") {
+                    "output=auto".to_string()
                 } else {
                     rewritten
                 }
@@ -181,10 +192,17 @@ fn rewrite_paths(
     if in_sdl && !sdl_has_gl_scaling {
         result.push_str("using_gl_scaling=true\n");
     }
+    if in_sdl && force_output_auto && !sdl_has_output {
+        result.push_str("output=auto\n");
+    }
 
     // If [sdl] section never appeared, add one with safe defaults
     if !saw_sdl {
-        result.push_str("\n[sdl]\nfullscreen=false\nusing_gl_scaling=true\n");
+        if force_output_auto {
+            result.push_str("\n[sdl]\nfullscreen=false\nusing_gl_scaling=true\noutput=auto\n");
+        } else {
+            result.push_str("\n[sdl]\nfullscreen=false\nusing_gl_scaling=true\n");
+        }
     }
 
     result
