@@ -124,11 +124,24 @@ impl EisodosConfig {
             std::fs::create_dir_all(parent).map_err(EisodosError::Io)?;
         }
         let content = self.to_toml()?;
-        std::fs::write(path, content).map_err(EisodosError::Io)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            use std::fs::OpenOptions;
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(EisodosError::Io)?;
+            file.write_all(content.as_bytes())
+                .map_err(EisodosError::Io)?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(path, content).map_err(EisodosError::Io)?;
         }
         Ok(())
     }
@@ -192,6 +205,21 @@ mod tests {
         let config = EisodosConfig::load_from(&config_path).unwrap();
         assert!(config_path.exists());
         assert!(config.source_path.as_os_str().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_save_creates_file_with_restricted_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.toml");
+
+        let config = EisodosConfig::default();
+        config.save_to(&config_path).unwrap();
+
+        let metadata = std::fs::metadata(&config_path).unwrap();
+        let mode = metadata.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "Config file should have 0600 permissions");
     }
 
     #[test]

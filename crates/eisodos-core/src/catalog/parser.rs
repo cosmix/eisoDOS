@@ -64,6 +64,13 @@ impl TryFrom<GameXml> for Game {
             }
         }
 
+        // Validate application_path doesn't contain null bytes or path traversal
+        if let Some(ref app_path) = xml.application_path {
+            if app_path.contains('\0') || app_path.split(['/', '\\']).any(|c| c == "..") {
+                return Err("Game application_path contains path traversal");
+            }
+        }
+
         Ok(Game {
             id,
             title,
@@ -353,5 +360,36 @@ mod tests {
         let games = parse_launchbox_xml(file.path()).unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_rejects_traversal() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Traversal App</Title>
+    <ApplicationPath>../../etc/passwd</ApplicationPath>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <ApplicationPath>./eXo/eXoDOS/!dos/game/dosbox.conf</ApplicationPath>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_rejects_null_bytes() {
+        let xml = "<?xml version=\"1.0\"?>\n<LaunchBox>\n  <Game>\n    <ID>game1</ID>\n    <Title>Null App</Title>\n    <ApplicationPath>game\0evil.bat</ApplicationPath>\n  </Game>\n</LaunchBox>";
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 0);
     }
 }

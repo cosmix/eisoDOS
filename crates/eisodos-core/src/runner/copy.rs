@@ -121,23 +121,26 @@ fn extract_game_metadata(
             continue;
         }
 
-        // Zip-slip protection: check for .. components
-        if relative.contains("..") {
-            tracing::warn!("Skipping entry with .. component: {}", relative);
+        // Zip-slip protection: reject entries with path traversal components
+        let relative_path = Path::new(relative);
+        if relative_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            tracing::warn!("Skipping entry with path traversal: {}", relative);
             continue;
         }
 
-        let outpath = dest.join(relative);
+        let outpath = dest.join(relative_path);
 
-        // Validate that the resolved path stays under dest
-        let canonical_dest = dest
-            .canonicalize()
-            .map_err(|e| EisodosError::Runner(format!("Failed to canonicalize dest: {}", e)))?;
+        // Defense-in-depth: validate the resolved path stays under dest
         if let Some(parent) = outpath.parent() {
             fs::create_dir_all(parent).map_err(EisodosError::Io)?;
         }
+        let canonical_dest = dest
+            .canonicalize()
+            .map_err(|e| EisodosError::Runner(format!("Failed to canonicalize dest: {}", e)))?;
         let canonical_outpath = outpath.canonicalize().or_else(|_| {
-            // If file doesn't exist yet, canonicalize parent and join filename
             outpath
                 .parent()
                 .and_then(|p| p.canonicalize().ok())
