@@ -1,12 +1,12 @@
 # eisodos
 
-A lightning fast DOS game launcher for [eXoDOS](https://www.retro-exo.com) collections mounted locally. Browse, search, and launch 7,600+ DOS games with DOSBox integration within a couple of seconds. Sub-second filtering/searching, local game caching with on-the-fly ZIP extraction, and automatic DOSBox config adaptation for cached game copies.
+A lightning fast DOS game launcher for [eXoDOS](https://www.retro-exo.com) collections mounted locally. Runs on Linux, macOS, and Windows. Browse, search, and launch 7,600+ DOS games with DOSBox integration within a couple of seconds. Sub-second filtering/searching, local game caching with on-the-fly ZIP extraction, and automatic DOSBox config adaptation for cached game copies.
 
 ## Features
 
 - **CLI interface** with 7 subcommands: `list`, `run`, `info`, `cache`, `config`, `scan`, `resolve`
 - **TUI interface** (default) with fuzzy search, game details panel, scrollable game list
-- **DOSBox auto-detection** across native installs, Flatpak, and Snap (Linux) or Homebrew/.app (macOS)
+- **DOSBox auto-detection** across native installs, Flatpak, and Snap (Linux), Homebrew/.app (macOS), or Program Files/PATH (Windows)
 - **Auto-extraction** of XML catalog, game metadata, and game data from eXoDOS zips
 - **Binary index caching** for fast startup with large catalogs (bincode serialization)
 - **Game file caching** with zip extraction and recursive copy support
@@ -21,8 +21,10 @@ A lightning fast DOS game launcher for [eXoDOS](https://www.retro-exo.com) colle
 
 1. Install a DOSBox variant (DOSBox-X recommended)
 2. Mount (preferred) or extract (why?!) your eXoDOS v6 collection
-3. Install eisodos: `make install`
-4. Configure: set `source_path` in `~/.config/eisodos/config.toml` to your eXoDOS directory
+3. Install eisodos: `make install` (Linux/macOS) or `cargo install --path crates/eisodos` (all platforms)
+4. Configure: set `source_path` in your config file to your eXoDOS directory
+   - Linux/macOS: `~/.config/eisodos/config.toml`
+   - Windows: `%APPDATA%\eisodos\config.toml`
 5. Run: `eisodos`
 
 ## Setup
@@ -35,13 +37,18 @@ eisodos config show
 
 # Edit the config file
 # Set source_path to your eXoDOS root directory
-$EDITOR ~/.config/eisodos/config.toml
+$EDITOR ~/.config/eisodos/config.toml        # Linux/macOS
+notepad %APPDATA%\eisodos\config.toml        # Windows
 ```
 
 Example `config.toml`:
 
 ```toml
+# Linux/macOS
 source_path = "/mnt/exodos"
+
+# Windows (mapped network drive or local path)
+source_path = "Z:\\eXoDOS"
 ```
 
 Optional: If your games root differs from `source_path` (e.g., a separate partition or mount point):
@@ -136,8 +143,12 @@ The binary is at `target/release/eisodos`.
 ### Installation
 
 ```bash
+# Linux/macOS
 make install                          # Installs to ~/.local/bin/eisodos
 sudo make install PREFIX=/usr/local   # System-wide install
+
+# All platforms (via cargo)
+cargo install --path crates/eisodos
 ```
 
 ## Architecture
