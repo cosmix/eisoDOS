@@ -31,12 +31,13 @@ main() {
     check_path
 
     info ""
-    ok "eisodos installed successfully! ($(${INSTALL_DIR}/eisodos --version 2>/dev/null || echo "v?"))"
+    ok "eisodos installed successfully! ($("${INSTALL_DIR}/eisodos" --version 2>/dev/null || echo "v?"))"
     info ""
     info "Quick start:"
-    info "  1. Point eisodos to your eXoDOS collection:"
-    info "     eisodos config set source_path /path/to/eXoDOS"
-    info "  2. Launch:"
+    info "  1. Show the config file path:"
+    info "     eisodos config path"
+    info "  2. Edit config.toml and set source_path = \"/path/to/eXoDOS\""
+    info "  3. Launch:"
     info "     eisodos"
     info ""
 }
@@ -76,14 +77,29 @@ try_prebuilt_binary() {
         return 1
     fi
 
+    ARTIFACT="eisodos-${TARGET}.tar.gz"
     if [ "$VERSION" = "latest" ]; then
-        RELEASE_URL="${REPO_URL}/releases/latest/download/eisodos-${TARGET}.tar.gz"
+        RELEASE_BASE="${REPO_URL}/releases/latest/download"
     else
-        RELEASE_URL="${REPO_URL}/releases/download/${VERSION}/eisodos-${TARGET}.tar.gz"
+        RELEASE_BASE="${REPO_URL}/releases/download/${VERSION}"
     fi
+    RELEASE_URL="${RELEASE_BASE}/${ARTIFACT}"
+    CHECKSUM_URL="${RELEASE_URL}.sha256"
 
     info "Checking for pre-built binary (${TARGET})..."
     if download "$RELEASE_URL" "$TMPDIR/eisodos.tar.gz" 2>/dev/null; then
+        if ! download "$CHECKSUM_URL" "$TMPDIR/eisodos.tar.gz.sha256" 2>/dev/null; then
+            warn "Checksum file not found for pre-built binary."
+            warn "Falling back to source build."
+            return 1
+        fi
+
+        if ! verify_sha256 "$TMPDIR/eisodos.tar.gz" "$TMPDIR/eisodos.tar.gz.sha256"; then
+            err "Checksum verification failed for downloaded binary."
+            err "Refusing to install unverified artifact."
+            return 1
+        fi
+
         info "Extracting..."
         tar xzf "$TMPDIR/eisodos.tar.gz" -C "$TMPDIR"
 
@@ -100,8 +116,13 @@ try_prebuilt_binary() {
 build_from_source() {
     check_build_prerequisites
 
-    info "Cloning repository..."
-    git clone --depth 1 "${REPO_URL}.git" "$TMPDIR/eisodos" 2>&1 | tail -1 || true
+    if [ "$VERSION" = "latest" ]; then
+        info "Cloning repository (latest)..."
+        git clone --depth 1 "${REPO_URL}.git" "$TMPDIR/eisodos"
+    else
+        info "Cloning repository at ${VERSION}..."
+        git clone --depth 1 --branch "$VERSION" "${REPO_URL}.git" "$TMPDIR/eisodos"
+    fi
 
     info "Building eisodos (release mode)... this may take a few minutes."
     (cd "$TMPDIR/eisodos" && cargo build --release 2>&1)
@@ -208,6 +229,43 @@ download() {
     else
         return 1
     fi
+}
+
+sha256_of_file() {
+    file="$1"
+
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$file" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$file" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$file" | awk '{print $NF}'
+    else
+        err "No SHA-256 tool found (sha256sum/shasum/openssl)."
+        return 1
+    fi
+}
+
+verify_sha256() {
+    file="$1"
+    checksum_file="$2"
+
+    expected=$(awk 'NF {print $1; exit}' "$checksum_file" | tr -d '\r')
+    if [ -z "$expected" ]; then
+        err "Invalid checksum file: $checksum_file"
+        return 1
+    fi
+
+    actual=$(sha256_of_file "$file") || return 1
+    if [ "$actual" != "$expected" ]; then
+        err "Checksum mismatch."
+        err "Expected: $expected"
+        err "Actual:   $actual"
+        return 1
+    fi
+
+    info "Checksum verified."
+    return 0
 }
 
 print_banner() {
