@@ -34,6 +34,8 @@ pub fn adapt_conf(
 }
 
 pub fn find_conf_file(dir: &Path) -> Result<PathBuf, EisodosError> {
+    let mut conf_files = Vec::new();
+
     for entry in fs::read_dir(dir).map_err(EisodosError::Io)? {
         let entry = entry.map_err(EisodosError::Io)?;
         let path = entry.path();
@@ -49,9 +51,30 @@ pub fn find_conf_file(dir: &Path) -> Result<PathBuf, EisodosError> {
             .map(|s| s.eq_ignore_ascii_case("conf"))
             .unwrap_or(false)
         {
-            return Ok(path);
+            conf_files.push(path);
         }
     }
+
+    conf_files.sort_by_key(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.to_ascii_lowercase())
+            .unwrap_or_default()
+    });
+
+    if let Some(preferred) = conf_files.iter().find(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("dosbox.conf"))
+            .unwrap_or(false)
+    }) {
+        return Ok(preferred.clone());
+    }
+
+    if let Some(first) = conf_files.into_iter().next() {
+        return Ok(first);
+    }
+
     Err(EisodosError::Runner(
         "No .conf file found in directory".to_string(),
     ))
@@ -456,6 +479,32 @@ IMGMOUNT E ".\disc.iso" -t iso
 
         let found = find_conf_file(temp_dir.path()).unwrap();
         assert_eq!(found, original_conf);
+    }
+
+    #[test]
+    fn test_find_conf_file_prefers_dosbox_conf_when_multiple_exist() {
+        let temp_dir = TempDir::new().unwrap();
+        let preferred = temp_dir.path().join("dosbox.conf");
+        let other = temp_dir.path().join("extra.conf");
+
+        fs::write(&preferred, "[autoexec]\n").unwrap();
+        fs::write(&other, "[autoexec]\n").unwrap();
+
+        let found = find_conf_file(temp_dir.path()).unwrap();
+        assert_eq!(found, preferred);
+    }
+
+    #[test]
+    fn test_find_conf_file_fallback_is_sorted_for_determinism() {
+        let temp_dir = TempDir::new().unwrap();
+        let a = temp_dir.path().join("a.conf");
+        let z = temp_dir.path().join("z.conf");
+
+        fs::write(&z, "[autoexec]\n").unwrap();
+        fs::write(&a, "[autoexec]\n").unwrap();
+
+        let found = find_conf_file(temp_dir.path()).unwrap();
+        assert_eq!(found, a);
     }
 
     #[test]
