@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{DosboxVariant, ResolvedDosbox};
+use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
 pub fn discover() -> Vec<ResolvedDosbox> {
     let mut results = Vec::new();
@@ -19,6 +19,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
             results.push(ResolvedDosbox {
                 path: app_path.clone(),
                 variant: variant.clone(),
+                source: DosboxSource::AppBundle,
                 launch_cmd: vec![
                     "open".to_string(),
                     "-a".to_string(),
@@ -48,6 +49,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
                 results.push(ResolvedDosbox {
                     path: binary_path.clone(),
                     variant: variant.clone(),
+                    source: DosboxSource::Native,
                     launch_cmd: vec![binary_path.to_string_lossy().to_string()],
                 });
             }

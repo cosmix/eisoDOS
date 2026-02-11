@@ -194,7 +194,7 @@ mod tests {
         let game = create_test_game("doom", "DOOM");
 
         let path = manager.cache_path(&game);
-        assert!(path.to_string_lossy().ends_with("cache/games/doom"));
+        assert!(path.ends_with(PathBuf::from("cache").join("games").join("doom")));
     }
 
     #[test]
