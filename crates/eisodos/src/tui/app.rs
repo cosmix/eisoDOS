@@ -261,6 +261,49 @@ impl ConfigEditorState {
     }
 }
 
+fn parse_command_line(command: &str) -> Option<(String, Vec<String>)> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut chars = command.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '\\' if !in_single && !in_double => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                } else {
+                    current.push(ch);
+                }
+            }
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+
+    if in_single || in_double {
+        return None;
+    }
+
+    if !current.is_empty() {
+        parts.push(current);
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    let program = parts.remove(0);
+    Some((program, parts))
+}
+
 pub struct App {
     pub(super) games: Vec<Game>,
     pub(super) filtered: Vec<(usize, u32)>,
@@ -943,10 +986,13 @@ impl App {
                     "vi".to_string()
                 }
             });
+        let (editor_program, editor_args) = parse_command_line(&editor_cmd)
+            .ok_or_else(|| anyhow::anyhow!("Invalid external editor command: {}", editor_cmd))?;
 
         self.exit_tui()?;
 
-        let status = std::process::Command::new(&editor_cmd)
+        let status = std::process::Command::new(&editor_program)
+            .args(&editor_args)
             .arg(&overrides_path)
             .status()
             .context("Failed to launch external editor")?;
@@ -987,5 +1033,38 @@ impl App {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_command_line;
+
+    #[test]
+    fn test_parse_command_line_with_args() {
+        let (program, args) = parse_command_line("code --wait").unwrap();
+        assert_eq!(program, "code");
+        assert_eq!(args, vec!["--wait".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_command_line_with_quoted_program_and_args() {
+        let (program, args) =
+            parse_command_line("\"/opt/My Editor/bin/editor\" --flag 'two words'").unwrap();
+        assert_eq!(program, "/opt/My Editor/bin/editor");
+        assert_eq!(args, vec!["--flag".to_string(), "two words".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_command_line_with_windows_quoted_program() {
+        let (program, args) =
+            parse_command_line("\"C:\\Program Files\\Editor\\editor.exe\" --wait").unwrap();
+        assert_eq!(program, "C:\\Program Files\\Editor\\editor.exe");
+        assert_eq!(args, vec!["--wait".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_command_line_rejects_unterminated_quote() {
+        assert!(parse_command_line("code \"--wait").is_none());
     }
 }
