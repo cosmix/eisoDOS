@@ -82,9 +82,12 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         }
     }
 
-    // Check common drive-root installation paths (e.g. C:\DOSBox-X)
+    // Check common drive-root installation paths (e.g. C:\DOSBox-X).
+    // %SystemDrive% returns "C:" (no trailing slash) — on Windows that means
+    // "current directory on drive C", NOT the drive root.  Append "\" to get
+    // an absolute path.
     let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
-    let drive_root = PathBuf::from(&system_drive);
+    let drive_root = PathBuf::from(format!("{}\\", system_drive));
 
     let drive_root_paths = [
         ("DOSBox-X", "dosbox-x.exe", DosboxVariant::DosboxX),
