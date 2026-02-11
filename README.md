@@ -165,4 +165,4 @@ Two-crate workspace:
 
 ## License
 
-TBD
+MIT License. See [LICENSE](LICENSE) for details.
