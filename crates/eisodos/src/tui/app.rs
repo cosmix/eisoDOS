@@ -540,6 +540,10 @@ impl App {
             }
         }
 
+        // Re-ensure cooked mode after DOSBox exits — on Windows, DOSBox may
+        // have modified the console mode, leaving stdin in a broken state.
+        let _ = crossterm::terminal::disable_raw_mode();
+
         println!("\nPress Enter to return to the launcher...");
         let _ = io::stdin().read_line(&mut String::new());
 

@@ -141,6 +141,11 @@ pub fn resolve_all(_config: &EisodosConfig) -> Vec<ResolvedDosbox> {
 fn collect_all_dosbox() -> Vec<ResolvedDosbox> {
     let mut results = Vec::new();
 
+    // On Windows, check known installation paths FIRST so targeted detection
+    // takes priority over PATH (which may contain eXoDOS batch-file wrappers).
+    #[cfg(target_os = "windows")]
+    results.extend(windows::discover());
+
     results.extend(native::discover());
 
     #[cfg(target_os = "linux")]
@@ -150,9 +155,6 @@ fn collect_all_dosbox() -> Vec<ResolvedDosbox> {
 
     #[cfg(target_os = "macos")]
     results.extend(macos::discover());
-
-    #[cfg(target_os = "windows")]
-    results.extend(windows::discover());
 
     results
 }

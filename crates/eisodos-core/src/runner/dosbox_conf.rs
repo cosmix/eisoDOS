@@ -69,6 +69,7 @@ fn rewrite_paths(
     let mut midi_has_mt32_romdir = false;
     let mut in_sdl = false;
     let mut sdl_has_gl_scaling = false;
+    let mut sdl_has_fullscreen = false;
     let mut saw_sdl = false;
 
     for line in content.lines() {
@@ -84,7 +85,10 @@ fn rewrite_paths(
                 }
             }
 
-            // Inject using_gl_scaling before leaving [sdl] if not already present.
+            // Inject defaults before leaving [sdl] if not already present.
+            if in_sdl && !sdl_has_fullscreen {
+                result.push_str("fullscreen=false\n");
+            }
             if in_sdl && !sdl_has_gl_scaling {
                 result.push_str("using_gl_scaling=true\n");
             }
@@ -97,6 +101,7 @@ fn rewrite_paths(
             }
             if in_sdl {
                 sdl_has_gl_scaling = false;
+                sdl_has_fullscreen = false;
                 saw_sdl = true;
             }
         }
@@ -111,11 +116,15 @@ fn rewrite_paths(
             }
         }
 
-        // Track whether using_gl_scaling already exists in [sdl]
+        // Track whether fullscreen / using_gl_scaling already exist in [sdl]
         if in_sdl && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.is_empty() {
             if let Some((key, _)) = trimmed.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("using_gl_scaling") {
+                let k = key.trim();
+                if k.eq_ignore_ascii_case("using_gl_scaling") {
                     sdl_has_gl_scaling = true;
+                }
+                if k.eq_ignore_ascii_case("fullscreen") {
+                    sdl_has_fullscreen = true;
                 }
             }
         }
@@ -128,14 +137,22 @@ fn rewrite_paths(
             line.to_string()
         };
 
-        // Force using_gl_scaling=true in [sdl] section
-        let rewritten = if in_sdl
-            && trimmed
-                .split_once('=')
-                .map(|(k, _)| k.trim().eq_ignore_ascii_case("using_gl_scaling"))
-                .unwrap_or(false)
-        {
-            "using_gl_scaling=true".to_string()
+        // Force fullscreen=false and using_gl_scaling=true in [sdl] section.
+        // Windowed mode is the safe default — users can toggle fullscreen
+        // inside DOSBox (Alt+Enter) or override via the per-game config editor.
+        let rewritten = if in_sdl {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let k = k.trim();
+                if k.eq_ignore_ascii_case("fullscreen") {
+                    "fullscreen=false".to_string()
+                } else if k.eq_ignore_ascii_case("using_gl_scaling") {
+                    "using_gl_scaling=true".to_string()
+                } else {
+                    rewritten
+                }
+            } else {
+                rewritten
+            }
         } else {
             rewritten
         };
@@ -158,13 +175,16 @@ fn rewrite_paths(
             result.push_str(&format!("mt32.romdir={}\n", path_to_dosbox_string(rom_dir)));
         }
     }
+    if in_sdl && !sdl_has_fullscreen {
+        result.push_str("fullscreen=false\n");
+    }
     if in_sdl && !sdl_has_gl_scaling {
         result.push_str("using_gl_scaling=true\n");
     }
 
-    // If [sdl] section never appeared, add one with GL scaling
+    // If [sdl] section never appeared, add one with safe defaults
     if !saw_sdl {
-        result.push_str("\n[sdl]\nusing_gl_scaling=true\n");
+        result.push_str("\n[sdl]\nfullscreen=false\nusing_gl_scaling=true\n");
     }
 
     result

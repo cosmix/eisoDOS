@@ -43,6 +43,16 @@ fn build_command(dosbox: &ResolvedDosbox, conf_path: &Path, game_dir: &Path) -> 
     cmd.arg(conf_path);
     cmd.current_dir(game_dir);
 
+    // On Windows, spawn DOSBox in a new process group to isolate it from the
+    // launcher's console.  This prevents DOSBox from corrupting the console
+    // mode when force-killed via Task Manager.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+
     cmd
 }
 
