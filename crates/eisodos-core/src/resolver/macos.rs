@@ -18,7 +18,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
             tracing::debug!("Found macOS app: {}", app_path.display());
             results.push(ResolvedDosbox {
                 path: app_path.clone(),
-                variant: variant.clone(),
+                variant,
                 source: DosboxSource::AppBundle,
                 launch_cmd: vec![
                     "open".to_string(),
@@ -48,7 +48,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
                 tracing::debug!("Found Homebrew binary: {}", binary_path.display());
                 results.push(ResolvedDosbox {
                     path: binary_path.clone(),
-                    variant: variant.clone(),
+                    variant,
                     source: DosboxSource::Native,
                     launch_cmd: vec![binary_path.to_string_lossy().to_string()],
                 });
