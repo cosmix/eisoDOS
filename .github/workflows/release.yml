@@ -11,8 +11,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  check:
+    name: Pre-release check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy -- -D warnings
+      - run: cargo test
+
   build:
     name: Build ${{ matrix.target }}
+    needs: check
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
