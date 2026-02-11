@@ -15,6 +15,22 @@ pub(super) const LOGO: &str = concat!(
     " \\___|_|___/\\___/|____/ \\___/|____/ ",
 );
 
+pub(super) fn format_size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
+
+    if bytes >= GB {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.1} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     match app.screen {
         Screen::Main => draw_main(f, app),
@@ -123,11 +139,17 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled(&game.title, title_style),
             ]);
 
-            let meta = if genre.is_empty() {
+            let mut meta = if genre.is_empty() {
                 format!("  {} · {}", year, developer)
             } else {
                 format!("  {} · {} · {}", year, developer, genre)
             };
+            if app.show_cached_only {
+                if let Some(&size) = app.cache_sizes.get(&game.id) {
+                    meta.push_str(" · ");
+                    meta.push_str(&format_size(size));
+                }
+            }
             let line2 = Line::from(Span::styled(meta, Style::default().fg(Color::DarkGray)));
 
             let bg = if list_idx % 2 == 1 {
@@ -142,8 +164,9 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
 
     let title_text = if app.show_cached_only {
         format!(
-            " Games ({}) — Cached — Sort: {} ",
+            " Cached ({}) — {} — Sort: {} ",
             app.filtered.len(),
+            format_size(app.cache_total_size),
             app.sort_order
         )
     } else {
@@ -324,6 +347,11 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 
     let left_span = if let Some(ref msg) = app.message {
         Span::styled(msg.clone(), Style::default().fg(Color::Yellow))
+    } else if app.show_cached_only {
+        Span::styled(
+            format!("Cache: {}", app.config.cache_dir.join("games").display()),
+            Style::default().fg(Color::Cyan),
+        )
     } else if !app.games_root_available {
         let path = app
             .config

@@ -8,7 +8,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::prelude::*;
 use ratatui::widgets::{ListState, ScrollbarState};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -267,6 +267,8 @@ pub struct App {
     pub(super) selected: usize,
     pub(super) search_query: String,
     pub(super) cached_set: HashSet<String>,
+    pub(super) cache_sizes: HashMap<String, u64>,
+    pub(super) cache_total_size: u64,
     pub(super) config: EisodosConfig,
     pub(super) dosbox: Option<ResolvedDosbox>,
     pub(super) games_root_available: bool,
@@ -298,6 +300,8 @@ impl App {
             selected: 0,
             search_query: String::new(),
             cached_set,
+            cache_sizes: HashMap::new(),
+            cache_total_size: 0,
             config,
             dosbox,
             games_root_available,
@@ -426,7 +430,28 @@ impl App {
 
     pub fn toggle_cached_filter(&mut self) {
         self.show_cached_only = !self.show_cached_only;
+        if self.show_cached_only {
+            self.load_cache_sizes();
+        }
         self.filter_games();
+    }
+
+    fn load_cache_sizes(&mut self) {
+        let cache_manager = CacheManager::new(&self.config);
+        match cache_manager.list_cached() {
+            Ok(cached) => {
+                self.cache_sizes.clear();
+                self.cache_total_size = 0;
+                for cg in cached {
+                    self.cache_total_size += cg.size_bytes;
+                    self.cache_sizes.insert(cg.game_id, cg.size_bytes);
+                }
+            }
+            Err(_) => {
+                self.cache_sizes.clear();
+                self.cache_total_size = 0;
+            }
+        }
     }
 
     pub fn cycle_sort(&mut self) {
@@ -584,6 +609,9 @@ impl App {
     pub fn refresh_cache_status(&mut self) -> Result<()> {
         let cache_manager = CacheManager::new(&self.config);
         self.cached_set = cache_manager.list_cached_ids()?;
+        if self.show_cached_only {
+            self.load_cache_sizes();
+        }
         Ok(())
     }
 
