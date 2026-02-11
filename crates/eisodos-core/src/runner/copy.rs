@@ -133,24 +133,20 @@ fn extract_game_metadata(
 
         let outpath = dest.join(relative_path);
 
-        // Defense-in-depth: validate the resolved path stays under dest
-        if let Some(parent) = outpath.parent() {
-            fs::create_dir_all(parent).map_err(EisodosError::Io)?;
-        }
+        // Defense-in-depth: validate the resolved path stays under dest.
+        // Canonicalize dest first (known to exist), then verify the relative
+        // path doesn't escape it before creating any directories.
         let canonical_dest = dest
             .canonicalize()
             .map_err(|e| EisodosError::Runner(format!("Failed to canonicalize dest: {}", e)))?;
-        let canonical_outpath = outpath.canonicalize().or_else(|_| {
-            outpath
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .and_then(|p| outpath.file_name().map(|f| p.join(f)))
-                .ok_or_else(|| EisodosError::Runner("Failed to resolve output path".to_string()))
-        })?;
-
-        if !canonical_outpath.starts_with(&canonical_dest) {
+        let expected_path = canonical_dest.join(relative_path);
+        if !expected_path.starts_with(&canonical_dest) {
             tracing::warn!("Skipping entry outside dest: {}", relative);
             continue;
+        }
+
+        if let Some(parent) = outpath.parent() {
+            fs::create_dir_all(parent).map_err(EisodosError::Io)?;
         }
 
         let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;

@@ -59,14 +59,22 @@ impl TryFrom<GameXml> for Game {
 
         // Validate root_folder doesn't contain path traversal
         if let Some(ref folder) = xml.root_folder {
-            if folder.contains('\0') || folder.split(['/', '\\']).any(|c| c == "..") {
+            if folder.contains('\0')
+                || std::path::Path::new(folder)
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
                 return Err("Game root_folder contains path traversal");
             }
         }
 
         // Validate application_path doesn't contain null bytes or path traversal
         if let Some(ref app_path) = xml.application_path {
-            if app_path.contains('\0') || app_path.split(['/', '\\']).any(|c| c == "..") {
+            if app_path.contains('\0')
+                || std::path::Path::new(app_path)
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
                 return Err("Game application_path contains path traversal");
             }
         }
