@@ -26,11 +26,14 @@ jobs:
             archive: eisodos-aarch64-linux.tar.gz
             cross: true
           - target: x86_64-apple-darwin
-            runner: macos-13
+            runner: macos-latest
             archive: eisodos-x86_64-darwin.tar.gz
           - target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-latest
             archive: eisodos-aarch64-darwin.tar.gz
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            archive: eisodos-x86_64-windows.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -54,11 +57,18 @@ jobs:
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Package
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
         run: |
           cd target/${{ matrix.target }}/release
           tar czf ../../../${{ matrix.archive }} eisodos
           cd ../../..
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "target/${{ matrix.target }}/release/eisodos.exe" -DestinationPath "${{ matrix.archive }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -83,7 +93,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd artifacts
-          sha256sum *.tar.gz > sha256sums.txt
+          sha256sum *.tar.gz *.zip > sha256sums.txt
           cat sha256sums.txt
 
       - name: Create GitHub release
@@ -92,4 +102,5 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/*.tar.gz
+            artifacts/*.zip
             artifacts/sha256sums.txt
