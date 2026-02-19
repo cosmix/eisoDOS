@@ -113,6 +113,11 @@ fn handle_main_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Ok(true)
         }
 
+        KeyCode::Char('P') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.cycle_platform_filter();
+            Ok(false)
+        }
+
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.search_query.push(c);
             app.filter_games();

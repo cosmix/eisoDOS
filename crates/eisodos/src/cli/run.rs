@@ -2,12 +2,19 @@ use anyhow::{Context, Result};
 use eisodos_core::cache::CacheManager;
 use eisodos_core::{resolver, runner, EisodosConfig};
 
-pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
+pub fn execute(
+    config: &EisodosConfig,
+    game_query: &str,
+    platform: super::PlatformFilter,
+) -> Result<()> {
     let index = config.load_index().context("Failed to load game index")?;
 
     let game = index
         .find_best_match(game_query)
-        .ok_or_else(|| anyhow::anyhow!("Game not found: '{}'", game_query))?;
+        .filter(|g| platform.matches(g.platform))
+        .ok_or_else(|| {
+            anyhow::anyhow!("Game not found: '{}' (with platform filter)", game_query)
+        })?;
 
     let dosbox = resolver::resolve(config).ok_or_else(|| {
         anyhow::anyhow!(

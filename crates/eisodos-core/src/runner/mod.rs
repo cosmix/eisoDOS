@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use crate::cache::CacheManager;
+use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::catalog::GameIndex;
 use crate::resolver::ResolvedDosbox;
@@ -50,6 +51,14 @@ fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
     Ok(())
 }
 
+/// Returns the platform-appropriate games root from config.
+fn resolved_root_for_platform<'a>(game: &Game, config: &'a EisodosConfig) -> Option<&'a Path> {
+    match game.platform {
+        Platform::Win3x => config.resolved_win3x_root(),
+        _ => config.resolved_games_root(),
+    }
+}
+
 /// Prepare a game for launch: validate paths, copy/extract game files, adapt DOSBox config.
 ///
 /// The `on_progress` callback, if provided, is called for each file extracted from the
@@ -63,22 +72,59 @@ pub fn prepare_game(
     let cache_manager = CacheManager::new(config);
     let was_cached = cache_manager.is_cached(game);
 
+    let games_root_for_platform = resolved_root_for_platform(game, config);
+
     if !was_cached {
-        let games_root = config.resolved_games_root().ok_or_else(|| {
-            EisodosError::Runner("games_root / source_path not configured".to_string())
+        let games_root = games_root_for_platform.ok_or_else(|| match game.platform {
+            Platform::Win3x => EisodosError::Runner("win3x_source_path not configured".to_string()),
+            _ => EisodosError::Runner("games_root / source_path not configured".to_string()),
         })?;
         validate_games_root(games_root)?;
     }
 
+    // For Win3x games, ensure the shared Win3.1 base exists before copying.
+    // This is best-effort — failures are warned but do not abort the launch.
+    let win31_base = if game.platform == Platform::Win3x {
+        if let Some(games_root) = games_root_for_platform {
+            match copy::ensure_win31_base(&config.cache_dir, games_root) {
+                Ok(base) => Some(base),
+                Err(e) => {
+                    tracing::warn!("Could not create Win3.1 base: {}", e);
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     tracing::info!("Copying game files for '{}'", game.title);
     let cached_dir = copy::copy_game(game, config, on_progress)?;
 
-    // Use games_root for adapt_conf if available, otherwise fall back to
-    // cached_dir (for cached games when source is unavailable).
+    // Apply hardlinks for Win3x games to save disk space.
+    if let Some(ref base_dir) = win31_base {
+        match copy::apply_win31_hardlinks(&cached_dir, base_dir) {
+            Ok(count) if count > 0 => {
+                tracing::info!(
+                    "Hardlinked {} Win3.1 base files for '{}'",
+                    count,
+                    game.title
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("Failed to apply Win3.1 hardlinks: {}", e);
+            }
+        }
+    }
+
+    // Use the platform-appropriate games root for adapt_conf. Falls back to
+    // cached_dir when source is unavailable (e.g. unmounted drive).
     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
     let root_folder_normalized = root_folder.replace('\\', "/");
-    let game_source_dir = config
-        .resolved_games_root()
+    let game_source_dir = games_root_for_platform
         .map(|root| root.join(&root_folder_normalized))
         .unwrap_or_else(|| cached_dir.clone());
 
@@ -132,6 +178,9 @@ pub fn run_game(
 /// Iterates every cached game directory, looks up the game in the catalog
 /// to resolve its source path, and regenerates `dosbox_adapted.conf` with
 /// the current eisodos settings (GL scaling, MT-32 MIDI boost, etc.).
+///
+/// Each game's source root is resolved per-platform: DOS games use
+/// `config.resolved_games_root()` and Win3x games use `config.resolved_win3x_root()`.
 pub fn update_cached_confs(
     index: &GameIndex,
     config: &EisodosConfig,
@@ -143,10 +192,15 @@ pub fn update_cached_confs(
         return Ok(0);
     }
 
-    let games_root = config.resolved_games_root().ok_or_else(|| {
-        EisodosError::Runner("games_root / source_path not configured".to_string())
-    })?;
-    validate_games_root(games_root)?;
+    // Validate that at least one root is available before iterating.
+    let dos_root = config.resolved_games_root();
+    let win3x_root = config.resolved_win3x_root();
+
+    if dos_root.is_none() && win3x_root.is_none() {
+        return Err(EisodosError::Runner(
+            "games_root / source_path not configured".to_string(),
+        ));
+    }
 
     let mut updated = 0;
     for cached_game in &cached {
@@ -154,6 +208,20 @@ pub fn update_cached_confs(
             tracing::warn!(
                 "Cached game '{}' not found in catalog, skipping",
                 cached_game.game_id
+            );
+            continue;
+        };
+
+        let games_root = match game.platform {
+            Platform::Win3x => win3x_root,
+            _ => dos_root,
+        };
+
+        let Some(games_root) = games_root else {
+            tracing::warn!(
+                "No source root configured for '{}' (platform: {}), skipping",
+                game.title,
+                game.platform
             );
             continue;
         };
