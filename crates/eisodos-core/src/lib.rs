@@ -4,6 +4,7 @@ pub mod config;
 pub mod resolver;
 pub mod runner;
 
+pub use catalog::game::{CollectionSource, Platform};
 pub use catalog::Game;
 pub use config::EisodosConfig;
 

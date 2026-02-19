@@ -27,6 +27,10 @@ pub struct EisodosConfig {
     /// Explicit path to a DOSBox executable. When set, skips auto-detection entirely.
     #[serde(default)]
     pub dosbox_path: Option<PathBuf>,
+    /// Root directory of the eXoWin3x collection. When set, Windows 3.x games
+    /// are loaded alongside DOS games.
+    #[serde(default)]
+    pub win3x_source_path: Option<PathBuf>,
 }
 
 impl Default for EisodosConfig {
@@ -56,6 +60,7 @@ impl Default for EisodosConfig {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         }
     }
 }
@@ -100,6 +105,13 @@ impl EisodosConfig {
         None
     }
 
+    /// Returns the eXoWin3x root directory if configured and non-empty.
+    pub fn resolved_win3x_root(&self) -> Option<&Path> {
+        self.win3x_source_path
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
     pub fn ensure_dirs(&self) -> Result<(), EisodosError> {
         std::fs::create_dir_all(&self.cache_dir).map_err(EisodosError::Io)?;
         if let Some(parent) = self.index_path.parent() {
@@ -138,8 +150,9 @@ impl EisodosConfig {
     }
 
     pub fn load_index(&self) -> Result<crate::catalog::GameIndex, EisodosError> {
+        use crate::catalog::game::CollectionSource;
+
         if self.source_path.as_os_str().is_empty() {
-            // No source configured — try cache as last resort
             return crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or_else(|| {
                 EisodosError::Config(format!(
                     "source_path is not configured. Please edit the config file at: {}",
@@ -148,14 +161,52 @@ impl EisodosConfig {
             });
         }
 
+        // Collect XML sources to load: (xml_path, original_source_root)
+        let mut sources: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+        // Always try the DOS collection
         match crate::catalog::resolve_xml_path(&self.source_path, &self.cache_dir) {
-            Ok(xml_path) => crate::catalog::GameIndex::load_or_build(&xml_path, &self.index_path),
+            Ok(xml_path) => sources.push((xml_path, self.source_path.clone())),
             Err(e) => {
-                // Source unavailable — try the cached index
-                tracing::warn!("Source unavailable ({}), attempting cached index", e);
-                crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or(e)
+                if self.win3x_source_path.is_none() {
+                    // No win3x either — try cache fallback
+                    tracing::warn!("Source unavailable ({}), attempting cached index", e);
+                    return crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or(e);
+                }
+                tracing::warn!("DOS source unavailable ({}), skipping", e);
             }
         }
+
+        // Try the Win3x collection if configured
+        if let Some(ref win3x_path) = self.win3x_source_path {
+            let win3x_source = CollectionSource::win3x();
+            match crate::catalog::resolve_xml_path_for(win3x_path, &self.cache_dir, &win3x_source) {
+                Ok(xml_path) => sources.push((xml_path, win3x_path.clone())),
+                Err(e) => {
+                    tracing::warn!("Win3x source unavailable ({}), skipping", e);
+                }
+            }
+        }
+
+        if sources.is_empty() {
+            tracing::warn!("No collection sources available, attempting cached index");
+            return crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or_else(|| {
+                EisodosError::Config(
+                    "No collection sources available and no cached index found".to_string(),
+                )
+            });
+        }
+
+        if sources.len() == 1 {
+            return crate::catalog::GameIndex::load_or_build(&sources[0].0, &self.index_path);
+        }
+
+        // Multiple sources — use multi-source loading
+        let source_refs: Vec<(&Path, &Path)> = sources
+            .iter()
+            .map(|(xml, orig)| (xml.as_path(), orig.as_path()))
+            .collect();
+        crate::catalog::GameIndex::load_or_build_multi(&source_refs, &self.index_path)
     }
 }
 
@@ -171,6 +222,7 @@ mod tests {
         assert!(config.cache_dir.to_string_lossy().contains("eisodos"));
         assert!(config.index_path.to_string_lossy().contains("index.bin"));
         assert!(config.preferred_dosbox.is_none());
+        assert!(config.win3x_source_path.is_none());
     }
 
     #[test]
@@ -217,6 +269,7 @@ mod tests {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         assert!(!cache_dir.exists());
@@ -242,6 +295,7 @@ mod tests {
             games_root: Some(games_root.clone()),
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(games_root.as_path()));
@@ -260,6 +314,7 @@ mod tests {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(source.as_path()));
@@ -275,8 +330,39 @@ mod tests {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         assert!(config.resolved_games_root().is_none());
+    }
+
+    #[test]
+    fn test_resolved_win3x_root() {
+        let config_none = EisodosConfig {
+            source_path: PathBuf::new(),
+            cache_dir: PathBuf::from("/tmp/cache"),
+            index_path: PathBuf::from("/tmp/index.bin"),
+            preferred_dosbox: None,
+            games_root: None,
+            mt32_rom_dir: None,
+            dosbox_path: None,
+            win3x_source_path: None,
+        };
+        assert!(config_none.resolved_win3x_root().is_none());
+
+        let config_empty = EisodosConfig {
+            win3x_source_path: Some(PathBuf::new()),
+            ..config_none.clone()
+        };
+        assert!(config_empty.resolved_win3x_root().is_none());
+
+        let config_set = EisodosConfig {
+            win3x_source_path: Some(PathBuf::from("/mnt/win3x")),
+            ..config_empty
+        };
+        assert_eq!(
+            config_set.resolved_win3x_root(),
+            Some(Path::new("/mnt/win3x"))
+        );
     }
 }

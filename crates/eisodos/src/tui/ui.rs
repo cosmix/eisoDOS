@@ -341,7 +341,7 @@ fn format_game_details_styled(game: &eisodos_core::catalog::Game) -> Vec<Line<'s
 
     lines.push(Line::from(vec![
         Span::styled("Platform: ", label_style),
-        Span::styled(game.platform.clone(), value_style),
+        Span::styled(game.platform.to_string(), value_style),
     ]));
 
     if game.completed {

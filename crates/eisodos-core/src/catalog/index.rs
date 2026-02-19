@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::catalog::game::Platform;
 use crate::catalog::{parser::parse_launchbox_xml, Game};
 use crate::EisodosError;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -141,6 +143,61 @@ impl GameIndex {
         Ok(())
     }
 
+    pub fn load_or_build_multi(
+        sources: &[(&Path, &Path)],
+        cache_path: &Path,
+    ) -> Result<Self, EisodosError> {
+        let should_rebuild = if cache_path.exists() {
+            let cache_mtime = fs::metadata(cache_path)?.modified()?;
+            // Rebuild if ANY source XML is newer than cache
+            sources.iter().any(|(xml_path, _)| {
+                fs::metadata(xml_path)
+                    .and_then(|m| m.modified())
+                    .map(|mtime| mtime > cache_mtime)
+                    .unwrap_or(true) // Can't read source → rebuild
+            })
+        } else {
+            true
+        };
+
+        if should_rebuild {
+            tracing::info!(
+                "Building multi-source index from {} XML files",
+                sources.len()
+            );
+            let mut all_games = Vec::new();
+            for (xml_path, _) in sources {
+                let games = parse_launchbox_xml(xml_path)?;
+                tracing::info!("Loaded {} games from {}", games.len(), xml_path.display());
+                all_games.extend(games);
+            }
+            let index = Self::build_index(all_games);
+
+            if let Some(parent) = cache_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
+                .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
+            fs::write(cache_path, encoded)?;
+
+            tracing::info!("Multi-source index cached to: {}", cache_path.display());
+            Ok(index)
+        } else {
+            tracing::info!(
+                "Loading multi-source index from cache: {}",
+                cache_path.display()
+            );
+            let bytes = fs::read(cache_path)?;
+            let (mut index, _): (GameIndex, _) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                    .map_err(|e| EisodosError::Index(format!("Failed to decode index: {}", e)))?;
+            let (id_index, title_index) = Self::build_maps(&index.games);
+            index.id_index = id_index;
+            index.title_index = title_index;
+            Ok(index)
+        }
+    }
+
     pub fn find_best_match(&self, query: &str) -> Option<&Game> {
         self.find_by_title(query)
             .or_else(|| self.search(query).into_iter().next().map(|r| r.game))
@@ -195,7 +252,7 @@ mod tests {
                 root_folder: None,
                 application_path: None,
                 notes: None,
-                platform: "MS-DOS".to_string(),
+                platform: Platform::Dos,
                 sort_title: None,
                 max_players: Some(4),
                 rating: Some(4.5),
@@ -211,7 +268,7 @@ mod tests {
                 root_folder: None,
                 application_path: None,
                 notes: None,
-                platform: "MS-DOS".to_string(),
+                platform: Platform::Dos,
                 sort_title: None,
                 max_players: None,
                 rating: Some(4.2),
@@ -227,7 +284,7 @@ mod tests {
                 root_folder: None,
                 application_path: None,
                 notes: None,
-                platform: "MS-DOS".to_string(),
+                platform: Platform::Dos,
                 sort_title: None,
                 max_players: None,
                 rating: None,
@@ -243,7 +300,7 @@ mod tests {
                 root_folder: None,
                 application_path: None,
                 notes: None,
-                platform: "MS-DOS".to_string(),
+                platform: Platform::Dos,
                 sort_title: None,
                 max_players: Some(1),
                 rating: None,
@@ -259,7 +316,7 @@ mod tests {
                 root_folder: None,
                 application_path: None,
                 notes: None,
-                platform: "MS-DOS".to_string(),
+                platform: Platform::Dos,
                 sort_title: None,
                 max_players: None,
                 rating: Some(4.8),
@@ -460,5 +517,100 @@ mod tests {
         assert!(index.search("anything").is_empty());
         assert!(index.find_by_id("any").is_none());
         assert!(index.find_by_title("any").is_none());
+    }
+
+    #[test]
+    fn test_load_or_build_multi_merges_sources() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let dos_xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>dos-game-1</ID>
+    <Title>DOOM</Title>
+    <Platform>MS-DOS</Platform>
+  </Game>
+</LaunchBox>"#;
+
+        let win3x_xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>win3x-game-1</ID>
+    <Title>Minesweeper</Title>
+    <Platform>Windows 3x</Platform>
+  </Game>
+</LaunchBox>"#;
+
+        let dos_file = temp_dir.path().join("dos.xml");
+        let win3x_file = temp_dir.path().join("win3x.xml");
+        fs::write(&dos_file, dos_xml).unwrap();
+        fs::write(&win3x_file, win3x_xml).unwrap();
+
+        let cache_path = temp_dir.path().join("index.bin");
+
+        let sources: Vec<(&Path, &Path)> = vec![
+            (dos_file.as_path(), dos_file.as_path()),
+            (win3x_file.as_path(), win3x_file.as_path()),
+        ];
+
+        let index = GameIndex::load_or_build_multi(&sources, &cache_path).unwrap();
+
+        assert_eq!(index.games().len(), 2);
+        assert!(index.find_by_id("dos-game-1").is_some());
+        assert!(index.find_by_id("win3x-game-1").is_some());
+        assert_eq!(
+            index.find_by_id("dos-game-1").unwrap().platform,
+            Platform::Dos
+        );
+        assert_eq!(
+            index.find_by_id("win3x-game-1").unwrap().platform,
+            Platform::Win3x
+        );
+
+        // Verify cache was created
+        assert!(cache_path.exists());
+    }
+
+    #[test]
+    fn test_load_or_build_multi_invalidates_on_any_source_change() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let dos_xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game><ID>dos-1</ID><Title>Game A</Title></Game>
+</LaunchBox>"#;
+
+        let win3x_xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game><ID>win3x-1</ID><Title>Game B</Title></Game>
+</LaunchBox>"#;
+
+        let dos_file = temp_dir.path().join("dos.xml");
+        let win3x_file = temp_dir.path().join("win3x.xml");
+        fs::write(&dos_file, dos_xml).unwrap();
+        fs::write(&win3x_file, win3x_xml).unwrap();
+
+        let cache_path = temp_dir.path().join("index.bin");
+        let sources: Vec<(&Path, &Path)> = vec![
+            (dos_file.as_path(), dos_file.as_path()),
+            (win3x_file.as_path(), win3x_file.as_path()),
+        ];
+
+        // Build initial
+        let index1 = GameIndex::load_or_build_multi(&sources, &cache_path).unwrap();
+        assert_eq!(index1.games().len(), 2);
+
+        // Wait a bit and update one source
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let updated_win3x = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game><ID>win3x-1</ID><Title>Game B</Title></Game>
+  <Game><ID>win3x-2</ID><Title>Game C</Title></Game>
+</LaunchBox>"#;
+        fs::write(&win3x_file, updated_win3x).unwrap();
+
+        // Should rebuild and have 3 games now
+        let index2 = GameIndex::load_or_build_multi(&sources, &cache_path).unwrap();
+        assert_eq!(index2.games().len(), 3);
     }
 }

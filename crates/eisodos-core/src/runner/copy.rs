@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
+#[cfg(test)]
+use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::{EisodosConfig, EisodosError};
 
@@ -391,6 +393,7 @@ mod tests {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         let game = Game {
@@ -403,7 +406,7 @@ mod tests {
             root_folder: None,
             application_path: None,
             notes: None,
-            platform: "MS-DOS".to_string(),
+            platform: Platform::Dos,
             sort_title: None,
             max_players: None,
             rating: None,
@@ -468,6 +471,7 @@ mod tests {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         let game = Game {
@@ -480,7 +484,7 @@ mod tests {
             root_folder: None,
             application_path: None,
             notes: None,
-            platform: "MS-DOS".to_string(),
+            platform: Platform::Dos,
             sort_title: None,
             max_players: None,
             rating: None,
@@ -509,6 +513,7 @@ mod tests {
             games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
+            win3x_source_path: None,
         };
 
         let game = Game {
@@ -521,7 +526,7 @@ mod tests {
             root_folder: None,
             application_path: Some(".\\eXo\\eXoDOS\\!dos\\GAME\\START.BAT".to_string()),
             notes: None,
-            platform: "MS-DOS".to_string(),
+            platform: Platform::Dos,
             sort_title: None,
             max_players: None,
             rating: None,
