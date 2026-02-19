@@ -19,7 +19,7 @@ COLOR_GREEN = \033[32m
 COLOR_YELLOW = \033[33m
 
 # Phony targets
-.PHONY: all build install uninstall clean test lint check help
+.PHONY: all build install uninstall clean test lint check setup-hooks help
 
 # Default target
 all: build
@@ -67,6 +67,12 @@ lint:
 check: test lint
 	@printf "$(COLOR_GREEN)✓ All checks passed$(COLOR_RESET)\n"
 
+# Install git hooks
+setup-hooks:
+	@cp hooks/* .git/hooks/
+	@chmod +x .git/hooks/pre-commit
+	@printf "$(COLOR_GREEN)✓ Git hooks installed$(COLOR_RESET)\n"
+
 # Show help
 help:
 	@printf "eisodos Makefile targets:\n"
@@ -77,6 +83,7 @@ help:
 	@printf "  make test         Run cargo test\n"
 	@printf "  make lint         Run clippy and fmt check\n"
 	@printf "  make check        Run test + lint\n"
+	@printf "  make setup-hooks  Install git pre-commit hooks\n"
 	@printf "  make help         Show this help\n"
 	@printf "\n"
 	@printf "Variables:\n"

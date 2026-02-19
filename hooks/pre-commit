@@ -1,0 +1,9 @@
+#!/bin/sh
+# Pre-commit hook: auto-format Rust code
+
+# Only act if Rust files are staged
+if git diff --cached --name-only --diff-filter=ACM | grep -q '\.rs$'; then
+    cargo fmt
+    # Re-stage any files that were reformatted
+    git diff --cached --name-only --diff-filter=ACM | grep '\.rs$' | xargs git add
+fi

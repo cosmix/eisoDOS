@@ -1,4 +1,4 @@
-# eisodos
+# eisoDOS
 
 A lightning fast DOS game launcher for [eXoDOS](https://www.retro-exo.com) collections mounted locally. Runs on Linux, macOS, and Windows. Browse, search, and launch 7,600+ DOS games with DOSBox integration within a couple of seconds. Sub-second filtering/searching, local game caching with on-the-fly ZIP extraction, and automatic DOSBox config adaptation for cached game copies.
 
@@ -21,7 +21,7 @@ A lightning fast DOS game launcher for [eXoDOS](https://www.retro-exo.com) colle
 
 1. Install a DOSBox variant (DOSBox-X recommended)
 2. Mount (preferred) or extract (why?!) your eXoDOS v6 collection
-3. Install eisodos: `make install` (Linux/macOS) or `cargo install --path crates/eisodos` (all platforms)
+3. Install eisoDOS: `make install` (Linux/macOS) or `cargo install --path crates/eisodos` (all platforms)
 4. Configure: set `source_path` in your config file to your eXoDOS directory
    - Linux/macOS: `~/.config/eisodos/config.toml`
    - Windows: `%APPDATA%\eisodos\config.toml`
@@ -64,7 +64,59 @@ eisodos will automatically:
 - Extract game metadata from `Content/!DOSmetadata.zip` on demand
 - Extract game data from `eXo/eXoDOS/*.zip` when launching games
 
-### 2. Build the index
+### 2. Mount your eXoDOS collection
+
+If your eXoDOS collection lives on a NAS or network share, mount it first.
+
+**Linux (SMB)**
+
+```bash
+sudo mount -t cifs //nas/exodos /mnt/exodos -o username=USER,uid=$(id -u),gid=$(id -g)
+```
+
+To mount at boot, add to `/etc/fstab`:
+
+```
+//nas/exodos /mnt/exodos cifs username=USER,password=PASS,uid=1000,gid=1000 0 0
+```
+
+**Linux (NFS)**
+
+```bash
+sudo mount -t nfs nas:/volume1/exodos /mnt/exodos
+```
+
+To mount at boot, add to `/etc/fstab`:
+
+```
+nas:/volume1/exodos /mnt/exodos nfs defaults 0 0
+```
+
+**macOS**
+
+Open Finder, press Cmd+K, and enter `smb://nas/exodos` or `nfs://nas:/volume1/exodos`. The share appears under `/Volumes/exodos`.
+
+Or via terminal:
+
+```bash
+# SMB
+mount_smbfs //USER@nas/exodos /Volumes/exodos
+
+# NFS
+sudo mount -t nfs nas:/volume1/exodos /Volumes/exodos
+```
+
+**Windows**
+
+Map a network drive in File Explorer (right-click "This PC" > "Map network drive") to `\\nas\exodos`, or via command line:
+
+```cmd
+net use Z: \\nas\exodos /persistent:yes
+```
+
+Then set `source_path` in your config to the mount point (`/mnt/exodos`, `/Volumes/exodos`, or `Z:\eXoDOS`).
+
+### 3. Build the index
 
 ```bash
 eisodos scan
@@ -72,7 +124,7 @@ eisodos scan
 
 This parses the LaunchBox XML and creates a binary index for fast lookups.
 
-### 3. Verify DOSBox detection
+### 4. Verify DOSBox detection
 
 ```bash
 eisodos resolve

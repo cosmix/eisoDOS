@@ -58,7 +58,10 @@ fn draw_main(f: &mut Frame, app: &mut App) {
 
 pub(super) fn render_logo(f: &mut Frame, area: Rect) {
     let logo_lines = LOGO.lines().count() as u16;
-    let logo_area = Rect { height: logo_lines, ..area };
+    let logo_area = Rect {
+        height: logo_lines,
+        ..area
+    };
     let logo = Paragraph::new(LOGO)
         .style(Style::default().fg(Color::Cyan))
         .alignment(Alignment::Center);
