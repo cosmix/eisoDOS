@@ -999,7 +999,10 @@ exit
             "Case-insensitive resolution should find CD/cd.iso via cd/cd.iso: {:?}",
             resolved
         );
-        // The resolved directory component should be the actual case on disk
+        // On case-sensitive filesystems (Linux), verify the actual disk case is resolved.
+        // macOS/Windows filesystems are already case-insensitive, so exact.exists()
+        // returns true for any casing and the function keeps the literal component.
+        #[cfg(target_os = "linux")]
         assert!(
             resolved.to_string_lossy().contains("/CD/"),
             "Should resolve to actual case 'CD': {:?}",
@@ -1038,10 +1041,19 @@ exit
 
         let output = rewrite_paths(input, game_dir, cached_dir, None);
 
-        // The imgmount path should resolve to the actual case on disk
+        // On Linux (case-sensitive FS), the path should resolve to actual case on disk.
+        // On macOS/Windows (case-insensitive FS), the filesystem handles it natively
+        // so the literal component is kept — just verify the path is present.
+        #[cfg(target_os = "linux")]
         assert!(
             output.contains("/CD/cd.iso"),
             "Should resolve lowercase 'cd' to uppercase 'CD': {}",
+            output
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            output.to_lowercase().contains("/cd/cd.iso"),
+            "Rewritten path should contain cd.iso: {}",
             output
         );
     }
