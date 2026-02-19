@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use eisodos_core::catalog;
 use eisodos_core::EisodosConfig;
 
 pub fn execute(config: &EisodosConfig) -> Result<()> {
@@ -10,14 +9,9 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
         );
     }
 
-    let xml_path = catalog::resolve_xml_path(&config.source_path, &config.cache_dir)
-        .context("Failed to find XML catalog")?;
+    println!("Rebuilding game index...");
 
-    println!("Scanning XML from: {}", xml_path.display());
-
-    let games = catalog::parse_launchbox_xml(&xml_path).context("Failed to parse LaunchBox XML")?;
-
-    let index = catalog::GameIndex::build_index(games);
+    let index = config.load_index().context("Failed to load game index")?;
 
     index
         .save_to_cache(&config.index_path)
