@@ -11,15 +11,37 @@ use anyhow::Result;
 use clap::Subcommand;
 use eisodos_core::EisodosConfig;
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum PlatformFilter {
+    All,
+    Dos,
+    #[value(name = "win3x")]
+    Win3x,
+}
+
+impl PlatformFilter {
+    pub fn matches(self, platform: eisodos_core::Platform) -> bool {
+        match self {
+            PlatformFilter::All => true,
+            PlatformFilter::Dos => platform == eisodos_core::Platform::Dos,
+            PlatformFilter::Win3x => platform == eisodos_core::Platform::Win3x,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     List {
         #[arg(help = "Filter games by fuzzy search")]
         filter: Option<String>,
+        #[arg(long, value_enum, default_value = "all", help = "Filter by platform")]
+        platform: PlatformFilter,
     },
     Run {
         #[arg(help = "Game title or search query")]
         game: String,
+        #[arg(long, value_enum, default_value = "all", help = "Filter by platform")]
+        platform: PlatformFilter,
     },
     Info {
         #[arg(help = "Game title or search query")]
@@ -57,8 +79,8 @@ pub enum CacheCommand {
 
 pub fn execute(command: Command, config: &EisodosConfig) -> Result<()> {
     match command {
-        Command::List { filter } => list::execute(config, filter),
-        Command::Run { game } => run::execute(config, &game),
+        Command::List { filter, platform } => list::execute(config, filter, platform),
+        Command::Run { game, platform } => run::execute(config, &game, platform),
         Command::Info { game } => info::execute(config, &game),
         Command::Cache { command } => cache::execute(config, command),
         Command::Config { command } => config::execute(config, command),

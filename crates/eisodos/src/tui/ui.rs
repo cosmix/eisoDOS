@@ -156,20 +156,31 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
             let developer = game.developer.as_deref().unwrap_or("Unknown");
             let genre = game.genre.as_deref().unwrap_or("");
 
+            let platform_badge = match game.platform {
+                eisodos_core::Platform::Dos => {
+                    Span::styled(" [DOS]", Style::default().fg(Color::Green))
+                }
+                eisodos_core::Platform::Win3x => {
+                    Span::styled(" [W3x]", Style::default().fg(Color::Magenta))
+                }
+            };
+
             let line1 = if app.show_cached_only {
                 if let Some(&size_bytes) = app.cache_sizes.get(&game.id) {
                     let size_str = format_size(size_bytes);
                     let icon_w = 2;
+                    let badge_w = 6; // " [DOS]" or " [W3x]"
                     let size_w = size_str.chars().count();
-                    // Reserve space for icon + at least 1 gap char + size
-                    let title_max = content_width.saturating_sub(icon_w + size_w + 1);
+                    // Reserve space for icon + badge + at least 1 gap char + size
+                    let title_max = content_width.saturating_sub(icon_w + badge_w + size_w + 1);
                     let title_truncated: String = game.title.chars().take(title_max).collect();
                     let title_w = title_truncated.chars().count();
-                    let pad = content_width.saturating_sub(icon_w + title_w + size_w);
+                    let pad = content_width.saturating_sub(icon_w + title_w + badge_w + size_w);
 
                     Line::from(vec![
                         Span::styled(icon, icon_style),
                         Span::styled(title_truncated, title_style),
+                        platform_badge,
                         Span::raw(" ".repeat(pad)),
                         Span::styled(size_str, Style::default().fg(Color::Yellow)),
                     ])
@@ -177,12 +188,14 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
                     Line::from(vec![
                         Span::styled(icon, icon_style),
                         Span::styled(game.title.clone(), title_style),
+                        platform_badge,
                     ])
                 }
             } else {
                 Line::from(vec![
                     Span::styled(icon, icon_style),
                     Span::styled(game.title.clone(), title_style),
+                    platform_badge,
                 ])
             };
 
@@ -197,17 +210,25 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
+    let platform_label = match app.platform_filter {
+        None => "All",
+        Some(eisodos_core::Platform::Dos) => "DOS",
+        Some(eisodos_core::Platform::Win3x) => "Win3x",
+    };
+
     let title_text = if app.show_cached_only {
         format!(
-            " Cached ({}) — {} — Sort: {} ",
+            " Cached ({}) — {} — {} — Sort: {} ",
             app.filtered.len(),
             format_size(app.cache_total_size),
+            platform_label,
             app.sort_order
         )
     } else {
         format!(
-            " Games ({}) — Sort: {} ",
+            " Games ({}) — {} — Sort: {} ",
             app.filtered.len(),
+            platform_label,
             app.sort_order
         )
     };
@@ -423,7 +444,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let left = Paragraph::new(Line::from(vec![Span::raw(" "), left_span]));
     f.render_widget(left, bottom_chunks[0]);
 
-    let keybindings = "Enter: Launch │ Tab: Sort │ ^F: Cached │ Del: Delete │ F2: Settings │ F3: Config │ ^Q: Quit";
+    let keybindings = "Enter: Launch │ Tab: Sort │ P: Platform │ ^F: Cached │ Del: Delete │ F2: Settings │ F3: Config │ ^Q: Quit";
     let right = Paragraph::new(Line::from(Span::styled(
         keybindings,
         Style::default().fg(Color::DarkGray),

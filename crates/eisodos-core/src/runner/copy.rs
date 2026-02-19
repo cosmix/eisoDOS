@@ -4,16 +4,19 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
-#[cfg(test)]
 use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::{EisodosConfig, EisodosError};
+
+const WIN31_BASE_DIR: &str = "win31-base";
 
 pub fn copy_game(
     game: &Game,
     config: &EisodosConfig,
     on_progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<PathBuf, EisodosError> {
+    let collection_source = game.platform.collection_source();
+
     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
     let root_folder_normalized = root_folder.replace('\\', "/");
 
@@ -30,13 +33,20 @@ pub fn copy_game(
 
     // If metadata is cached and game data is extracted (or not needed),
     // return immediately without requiring the games source directory.
-    if metadata_cached && (bat_stem.is_none() || is_game_data_extracted(&dest)) {
+    if metadata_cached
+        && (bat_stem.is_none()
+            || is_game_data_extracted(&dest, collection_source.data_extraction_subdir))
+    {
         tracing::debug!("Game '{}' fully cached at {:?}", game.title, dest);
         return Ok(dest);
     }
 
-    // Need to extract from source — games_root is required
-    let games_root = config.resolved_games_root().ok_or_else(|| {
+    // Need to extract from source — games_root is required (platform-aware)
+    let games_root = match game.platform {
+        Platform::Win3x => config.resolved_win3x_root(),
+        _ => config.resolved_games_root(),
+    }
+    .ok_or_else(|| {
         EisodosError::Runner(
             "Games source not available and game is not fully cached. Is the drive mounted?"
                 .to_string(),
@@ -72,7 +82,12 @@ pub fn copy_game(
                 "Game folder not on disk, extracting metadata from zip for '{}'",
                 game.title
             );
-            extract_game_metadata(games_root, &root_folder_normalized, &dest)
+            extract_game_metadata(
+                games_root,
+                &root_folder_normalized,
+                &dest,
+                collection_source.metadata_zip_name,
+            )
         };
 
         if let Err(e) = metadata_result {
@@ -88,7 +103,14 @@ pub fn copy_game(
     }
 
     // Always ensure game data is extracted (idempotent check inside)
-    if let Err(e) = extract_game_data_zip(games_root, bat_stem.as_deref(), &dest, on_progress) {
+    if let Err(e) = extract_game_data_zip(
+        games_root,
+        bat_stem.as_deref(),
+        &dest,
+        on_progress,
+        collection_source.game_data_prefix,
+        collection_source.data_extraction_subdir,
+    ) {
         if !metadata_cached {
             let _ = fs::remove_dir_all(&dest);
         }
@@ -98,8 +120,8 @@ pub fn copy_game(
     Ok(dest)
 }
 
-fn is_game_data_extracted(dest: &Path) -> bool {
-    let extract_dest = dest.join("eXoDOS");
+fn is_game_data_extracted(dest: &Path, data_extraction_subdir: &str) -> bool {
+    let extract_dest = dest.join(data_extraction_subdir);
     if let Ok(mut entries) = fs::read_dir(&extract_dest) {
         return entries.next().is_some();
     }
@@ -121,8 +143,9 @@ fn extract_game_metadata(
     games_root: &Path,
     root_folder: &str,
     dest: &Path,
+    metadata_zip_name: &str,
 ) -> Result<(), EisodosError> {
-    let metadata_zip = games_root.join("Content/!DOSmetadata.zip");
+    let metadata_zip = games_root.join(metadata_zip_name);
     if !metadata_zip.exists() {
         return Err(EisodosError::Runner(format!(
             "Metadata zip not found: {}",
@@ -199,14 +222,16 @@ fn extract_game_data_zip(
     bat_stem: Option<&str>,
     dest: &Path,
     on_progress: Option<&dyn Fn(usize, usize)>,
+    game_data_prefix: &str,
+    data_extraction_subdir: &str,
 ) -> Result<(), EisodosError> {
-    let exodos_dir = games_root.join("eXo/eXoDOS");
+    let exodos_dir = games_root.join(game_data_prefix);
     if !exodos_dir.exists() {
         return Ok(());
     }
 
     // Check if game data already extracted
-    let extract_dest = dest.join("eXoDOS");
+    let extract_dest = dest.join(data_extraction_subdir);
     if extract_dest.exists() {
         if let Ok(mut entries) = fs::read_dir(&extract_dest) {
             if entries.next().is_some() {
@@ -216,9 +241,9 @@ fn extract_game_data_zip(
         }
     }
 
-    // The game data zip lives at eXo/eXoDOS/{bat_stem}.zip
-    // Its contents (e.g. kyra1/...) get extracted under {dest}/eXoDOS/
-    // so that dosbox.conf paths like .\eXoDOS\kyra1 resolve correctly.
+    // The game data zip lives at {game_data_prefix}/{bat_stem}.zip
+    // Its contents get extracted under {dest}/{data_extraction_subdir}/
+    // so that dosbox.conf paths resolve correctly.
     let zip_path = bat_stem.map(|stem| exodos_dir.join(format!("{}.zip", stem)));
 
     let zip_path = match zip_path {
@@ -349,6 +374,174 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), EisodosError> {
     Ok(())
 }
 
+/// Extracts the Win3.1 base files (WINDOWS directory, CONFIG.SYS, AUTOEXEC.BAT)
+/// from the first zip found in the eXoWin3x data directory.
+///
+/// Returns the path to the base directory on success. The base is extracted once
+/// and reused for all Win3.x games via hardlinks.
+pub fn ensure_win31_base(cache_dir: &Path, games_root: &Path) -> Result<PathBuf, EisodosError> {
+    let base_dir = cache_dir.join(WIN31_BASE_DIR);
+    let windows_dir = base_dir.join("WINDOWS");
+
+    if windows_dir.exists() {
+        return Ok(base_dir);
+    }
+
+    // Find first .zip in games_root/eXo/eXoWin3x/
+    let win3x_data_dir = games_root.join("eXo/eXoWin3x");
+    if !win3x_data_dir.exists() {
+        return Err(EisodosError::Runner(format!(
+            "Win3x data directory not found: {}",
+            win3x_data_dir.display()
+        )));
+    }
+
+    let zip_path = WalkDir::new(&win3x_data_dir)
+        .follow_links(false)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|e| {
+            e.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("zip"))
+                .unwrap_or(false)
+        })
+        .map(|e| e.into_path());
+
+    let zip_path = zip_path.ok_or_else(|| {
+        EisodosError::Runner(format!(
+            "No zip files found in {}",
+            win3x_data_dir.display()
+        ))
+    })?;
+
+    tracing::info!("Extracting Win3.1 base from: {}", zip_path.display());
+
+    // Extract to temp dir first, then copy WINDOWS/ + CONFIG.SYS + AUTOEXEC.BAT
+    let temp_dir = tempfile::tempdir().map_err(EisodosError::Io)?;
+    extract_zips_single(&zip_path, temp_dir.path(), None)?;
+
+    // Find WINDOWS directory in extracted content (could be nested)
+    let extracted_windows = find_windows_dir(temp_dir.path());
+    let extracted_windows = extracted_windows.ok_or_else(|| {
+        EisodosError::Runner("WINDOWS directory not found in Win3x zip".to_string())
+    })?;
+
+    // The parent of WINDOWS/ contains the game root with CONFIG.SYS etc.
+    let game_root = extracted_windows
+        .parent()
+        .unwrap_or(temp_dir.path())
+        .to_path_buf();
+
+    fs::create_dir_all(&base_dir).map_err(EisodosError::Io)?;
+
+    // Copy WINDOWS/
+    copy_dir_recursive(&extracted_windows, &windows_dir)?;
+
+    // Copy CONFIG.SYS and AUTOEXEC.BAT if they exist
+    for filename in &["CONFIG.SYS", "AUTOEXEC.BAT"] {
+        let src = game_root.join(filename);
+        if src.exists() {
+            fs::copy(&src, base_dir.join(filename)).map_err(EisodosError::Io)?;
+        }
+    }
+
+    tracing::info!("Win3.1 base created at: {}", base_dir.display());
+    Ok(base_dir)
+}
+
+fn find_windows_dir(dir: &Path) -> Option<PathBuf> {
+    for entry in WalkDir::new(dir)
+        .follow_links(false)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_dir() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.eq_ignore_ascii_case("WINDOWS") {
+                    return Some(entry.into_path());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Replaces duplicate Win3.x WINDOWS files in `game_dir` with hardlinks to the
+/// shared `base_dir`, saving disk space.
+///
+/// Files are only hardlinked when both copies have identical sizes. On
+/// cross-device or permission errors, the original copy is silently restored.
+/// Returns the number of files successfully hardlinked.
+pub fn apply_win31_hardlinks(game_dir: &Path, base_dir: &Path) -> Result<usize, EisodosError> {
+    let game_windows = game_dir.join("WINDOWS");
+    let base_windows = base_dir.join("WINDOWS");
+
+    if !game_windows.exists() || !base_windows.exists() {
+        return Ok(0);
+    }
+
+    let mut count = 0;
+
+    for entry in WalkDir::new(&game_windows)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        let relative = match entry.path().strip_prefix(&game_windows) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+
+        let base_file = base_windows.join(relative);
+        if !base_file.exists() {
+            continue;
+        }
+
+        // Check file sizes match
+        let game_meta = match fs::metadata(entry.path()) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let base_meta = match fs::metadata(&base_file) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+
+        if game_meta.len() != base_meta.len() {
+            continue;
+        }
+
+        // Remove the game copy and create hardlink from base
+        match fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            Err(e) => {
+                tracing::debug!("Could not remove file for hardlink: {}", e);
+                continue;
+            }
+        }
+
+        match fs::hard_link(&base_file, entry.path()) {
+            Ok(()) => count += 1,
+            Err(e) => {
+                // Fall back silently on cross-device or permission errors
+                tracing::debug!("Hardlink failed, restoring copy: {}", e);
+                // Try to restore by copying from base
+                let _ = fs::copy(&base_file, entry.path());
+            }
+        }
+    }
+
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,7 +644,12 @@ mod tests {
         fs::create_dir_all(&dest).unwrap();
 
         // Should extract valid files but skip the traversal entry
-        let result = extract_game_metadata(temp_dir.path(), "testfolder", &dest);
+        let result = extract_game_metadata(
+            temp_dir.path(),
+            "testfolder",
+            &dest,
+            "Content/!DOSmetadata.zip",
+        );
         assert!(result.is_ok());
         assert!(dest.join("valid.txt").exists());
         // The escape file should NOT exist outside dest
@@ -562,5 +760,132 @@ mod tests {
     fn test_application_bat_stem_non_bat_returns_none() {
         assert!(application_bat_stem("./eXo/eXoDOS/!dos/GAME/README.TXT").is_none());
         assert!(application_bat_stem("./eXo/eXoDOS/!dos/GAME/LAUNCH").is_none());
+    }
+
+    #[test]
+    fn test_is_game_data_extracted_dos() {
+        let temp = TempDir::new().unwrap();
+        let dest = temp.path();
+
+        assert!(!is_game_data_extracted(dest, "eXoDOS"));
+
+        let exodos = dest.join("eXoDOS");
+        fs::create_dir_all(&exodos).unwrap();
+        assert!(!is_game_data_extracted(dest, "eXoDOS"));
+
+        fs::write(exodos.join("game.dat"), "data").unwrap();
+        assert!(is_game_data_extracted(dest, "eXoDOS"));
+    }
+
+    #[test]
+    fn test_is_game_data_extracted_win3x() {
+        let temp = TempDir::new().unwrap();
+        let dest = temp.path();
+
+        assert!(!is_game_data_extracted(dest, "eXoWin3x"));
+
+        let win3x = dest.join("eXoWin3x");
+        fs::create_dir_all(&win3x).unwrap();
+        fs::write(win3x.join("game.dat"), "data").unwrap();
+        assert!(is_game_data_extracted(dest, "eXoWin3x"));
+    }
+
+    #[test]
+    fn test_apply_win31_hardlinks_no_windows_dir() {
+        let temp = TempDir::new().unwrap();
+        let game_dir = temp.path().join("game");
+        let base_dir = temp.path().join("base");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&base_dir).unwrap();
+
+        // Neither WINDOWS dir exists — should return 0 without error
+        let count = apply_win31_hardlinks(&game_dir, &base_dir).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_apply_win31_hardlinks_creates_hardlinks() {
+        let temp = TempDir::new().unwrap();
+        let game_dir = temp.path().join("game");
+        let base_dir = temp.path().join("base");
+
+        // Set up base WINDOWS dir with a file
+        let base_windows = base_dir.join("WINDOWS");
+        fs::create_dir_all(&base_windows).unwrap();
+        fs::write(base_windows.join("PROG.DLL"), "shared-content").unwrap();
+
+        // Set up game WINDOWS dir with same file (same size = same content here)
+        let game_windows = game_dir.join("WINDOWS");
+        fs::create_dir_all(&game_windows).unwrap();
+        fs::write(game_windows.join("PROG.DLL"), "shared-content").unwrap();
+
+        let count = apply_win31_hardlinks(&game_dir, &base_dir).unwrap();
+        assert_eq!(count, 1);
+
+        // Verify the file still exists and has the same content
+        let content = fs::read_to_string(game_windows.join("PROG.DLL")).unwrap();
+        assert_eq!(content, "shared-content");
+    }
+
+    #[test]
+    fn test_apply_win31_hardlinks_skips_size_mismatch() {
+        let temp = TempDir::new().unwrap();
+        let game_dir = temp.path().join("game");
+        let base_dir = temp.path().join("base");
+
+        let base_windows = base_dir.join("WINDOWS");
+        fs::create_dir_all(&base_windows).unwrap();
+        fs::write(base_windows.join("PROG.DLL"), "base-content").unwrap();
+
+        let game_windows = game_dir.join("WINDOWS");
+        fs::create_dir_all(&game_windows).unwrap();
+        // Different size — should not be hardlinked
+        fs::write(game_windows.join("PROG.DLL"), "different").unwrap();
+
+        let count = apply_win31_hardlinks(&game_dir, &base_dir).unwrap();
+        assert_eq!(count, 0);
+
+        // File should remain unchanged
+        let content = fs::read_to_string(game_windows.join("PROG.DLL")).unwrap();
+        assert_eq!(content, "different");
+    }
+
+    #[test]
+    fn test_ensure_win31_base_missing_dir() {
+        let temp = TempDir::new().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let games_root = temp.path().join("games");
+        // games_root/eXo/eXoWin3x does not exist
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&games_root).unwrap();
+
+        let result = ensure_win31_base(&cache_dir, &games_root);
+        assert!(result.is_err());
+        let err_str = result.unwrap_err().to_string();
+        assert!(
+            err_str.contains("Win3x data directory not found"),
+            "unexpected error: {}",
+            err_str
+        );
+    }
+
+    #[test]
+    fn test_ensure_win31_base_no_zip() {
+        let temp = TempDir::new().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let games_root = temp.path().join("games");
+        let win3x_dir = games_root.join("eXo/eXoWin3x");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&win3x_dir).unwrap();
+        // No zip files in the directory
+
+        let result = ensure_win31_base(&cache_dir, &games_root);
+        assert!(result.is_err());
+        let err_str = result.unwrap_err().to_string();
+        assert!(
+            err_str.contains("No zip files found"),
+            "unexpected error: {}",
+            err_str
+        );
     }
 }

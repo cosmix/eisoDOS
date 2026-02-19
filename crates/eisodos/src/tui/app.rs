@@ -3,7 +3,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 use eisodos_core::catalog::{self, Game, GameIndex};
 use eisodos_core::resolver::{self, resolve, ResolvedDosbox};
 use eisodos_core::runner::dosbox_overrides;
-use eisodos_core::{cache::CacheManager, runner, EisodosConfig};
+use eisodos_core::{cache::CacheManager, runner, EisodosConfig, Platform};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::prelude::*;
@@ -57,7 +57,7 @@ impl fmt::Display for SortOrder {
     }
 }
 
-pub(super) const SETTINGS_FIELD_COUNT: usize = 5;
+pub(super) const SETTINGS_FIELD_COUNT: usize = 6;
 
 pub(super) struct SettingsForm {
     pub fields: [String; SETTINGS_FIELD_COUNT],
@@ -77,6 +77,7 @@ impl SettingsForm {
             2 => "Preferred DOSBox",
             3 => "MT-32 ROM Dir (optional)",
             4 => "DOSBox Path (optional)",
+            5 => "Win3x Source Path",
             _ => "",
         }
     }
@@ -104,6 +105,13 @@ impl SettingsForm {
                     "C:\\DOSBox-X\\dosbox-x.exe"
                 } else {
                     "/usr/bin/dosbox-x"
+                }
+            }
+            5 => {
+                if cfg!(target_os = "windows") {
+                    "Z:\\eXoWin3x"
+                } else {
+                    "/path/to/eXoWin3x"
                 }
             }
             _ => "",
@@ -320,6 +328,7 @@ pub struct App {
     pub(super) message: Option<String>,
     pub(super) sort_order: SortOrder,
     pub(super) show_cached_only: bool,
+    pub(super) platform_filter: Option<Platform>,
     pub(super) list_state: ListState,
     pub(super) scroll_state: ScrollbarState,
     pub(super) screen: Screen,
@@ -353,6 +362,7 @@ impl App {
             message: None,
             sort_order: SortOrder::TitleAsc,
             show_cached_only: false,
+            platform_filter: None,
             list_state: ListState::default(),
             scroll_state: ScrollbarState::default(),
             screen: Screen::Main,
@@ -443,6 +453,11 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, game)| {
+                    if let Some(pf) = self.platform_filter {
+                        if game.platform != pf {
+                            return None;
+                        }
+                    }
                     let mut buf = Vec::new();
                     let haystack = Utf32Str::new(&game.title, &mut buf);
                     pattern
@@ -452,6 +467,11 @@ impl App {
                 .collect();
 
             self.filtered = results;
+        }
+
+        if let Some(pf) = self.platform_filter {
+            self.filtered
+                .retain(|(idx, _)| self.games[*idx].platform == pf);
         }
 
         if self.show_cached_only {
@@ -476,6 +496,15 @@ impl App {
         if self.show_cached_only {
             self.load_cache_sizes();
         }
+        self.filter_games();
+    }
+
+    pub fn cycle_platform_filter(&mut self) {
+        self.platform_filter = match self.platform_filter {
+            None => Some(Platform::Dos),
+            Some(Platform::Dos) => Some(Platform::Win3x),
+            Some(Platform::Win3x) => None,
+        };
         self.filter_games();
     }
 
@@ -720,6 +749,11 @@ impl App {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            self.config
+                .win3x_source_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
         ];
 
         let cursor_pos = fields[0].chars().count();
@@ -755,6 +789,17 @@ impl App {
         let new_source = PathBuf::from(form.fields[0].trim());
         let source_changed = self.config.source_path != new_source;
 
+        let win3x_changed = {
+            let old = self
+                .config
+                .win3x_source_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let new_val = form.fields[5].trim().to_string();
+            old != new_val
+        };
+
         self.config.source_path = new_source;
         self.config.games_root = if form.fields[1].trim().is_empty() {
             None
@@ -776,10 +821,15 @@ impl App {
         } else {
             Some(PathBuf::from(form.fields[4].trim()))
         };
+        self.config.win3x_source_path = if form.fields[5].trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(form.fields[5].trim()))
+        };
 
         self.config.save().context("Failed to save config")?;
 
-        if source_changed || self.games.is_empty() {
+        if source_changed || win3x_changed || self.games.is_empty() {
             self.reload_games()?;
         }
         self.dosbox = resolve(&self.config);
