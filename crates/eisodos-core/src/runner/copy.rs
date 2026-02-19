@@ -12,10 +12,6 @@ pub fn copy_game(
     config: &EisodosConfig,
     on_progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<PathBuf, EisodosError> {
-    let games_root = config.resolved_games_root().ok_or_else(|| {
-        EisodosError::Runner("games_root / source_path not configured".to_string())
-    })?;
-
     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
     let root_folder_normalized = root_folder.replace('\\', "/");
 
@@ -24,6 +20,26 @@ pub fn copy_game(
     // Extract metadata if not already cached
     let metadata_cached =
         dest.exists() && dest.read_dir().map_err(EisodosError::Io)?.next().is_some();
+
+    let bat_stem = game
+        .application_path
+        .as_deref()
+        .and_then(application_bat_stem);
+
+    // If metadata is cached and game data is extracted (or not needed),
+    // return immediately without requiring the games source directory.
+    if metadata_cached && (bat_stem.is_none() || is_game_data_extracted(&dest)) {
+        tracing::debug!("Game '{}' fully cached at {:?}", game.title, dest);
+        return Ok(dest);
+    }
+
+    // Need to extract from source — games_root is required
+    let games_root = config.resolved_games_root().ok_or_else(|| {
+        EisodosError::Runner(
+            "Games source not available and game is not fully cached. Is the drive mounted?"
+                .to_string(),
+        )
+    })?;
 
     if !metadata_cached {
         fs::create_dir_all(&dest).map_err(EisodosError::Io)?;
@@ -70,11 +86,6 @@ pub fn copy_game(
     }
 
     // Always ensure game data is extracted (idempotent check inside)
-    let bat_stem = game
-        .application_path
-        .as_deref()
-        .and_then(application_bat_stem);
-
     if let Err(e) = extract_game_data_zip(games_root, bat_stem.as_deref(), &dest, on_progress) {
         if !metadata_cached {
             let _ = fs::remove_dir_all(&dest);
@@ -83,6 +94,14 @@ pub fn copy_game(
     }
 
     Ok(dest)
+}
+
+fn is_game_data_extracted(dest: &Path) -> bool {
+    let extract_dest = dest.join("eXoDOS");
+    if let Ok(mut entries) = fs::read_dir(&extract_dest) {
+        return entries.next().is_some();
+    }
+    false
 }
 
 fn application_bat_stem(application_path: &str) -> Option<String> {
@@ -434,6 +453,92 @@ mod tests {
         assert!(dest.join("valid.txt").exists());
         // The escape file should NOT exist outside dest
         assert!(!temp_dir.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn test_copy_game_cached_without_source() {
+        let temp_cache = TempDir::new().unwrap();
+
+        // Config with no valid source path (simulates unmounted drive)
+        let config = EisodosConfig {
+            source_path: PathBuf::from("/nonexistent/unmounted/drive"),
+            cache_dir: temp_cache.path().to_path_buf(),
+            index_path: temp_cache.path().join("index.bin"),
+            preferred_dosbox: None,
+            games_root: None,
+            mt32_rom_dir: None,
+            dosbox_path: None,
+        };
+
+        let game = Game {
+            id: "cached-game".to_string(),
+            title: "Cached Game".to_string(),
+            release_date: None,
+            developer: None,
+            publisher: None,
+            genre: None,
+            root_folder: None,
+            application_path: None,
+            notes: None,
+            platform: "MS-DOS".to_string(),
+            sort_title: None,
+            max_players: None,
+            rating: None,
+            completed: false,
+        };
+
+        // Pre-populate the cache directory (simulate a previously cached game)
+        let cache_dir = temp_cache.path().join("games").join("cached-game");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::write(cache_dir.join("dosbox.conf"), "[autoexec]\nc:\ngame.exe").unwrap();
+
+        // Should succeed despite source being unavailable
+        let result = copy_game(&game, &config, None).unwrap();
+        assert_eq!(result, cache_dir);
+    }
+
+    #[test]
+    fn test_copy_game_cached_with_game_data_without_source() {
+        let temp_cache = TempDir::new().unwrap();
+
+        let config = EisodosConfig {
+            source_path: PathBuf::from("/nonexistent/unmounted/drive"),
+            cache_dir: temp_cache.path().to_path_buf(),
+            index_path: temp_cache.path().join("index.bin"),
+            preferred_dosbox: None,
+            games_root: None,
+            mt32_rom_dir: None,
+            dosbox_path: None,
+        };
+
+        let game = Game {
+            id: "cached-game2".to_string(),
+            title: "Cached Game 2".to_string(),
+            release_date: None,
+            developer: None,
+            publisher: None,
+            genre: None,
+            root_folder: None,
+            application_path: Some(".\\eXo\\eXoDOS\\!dos\\GAME\\START.BAT".to_string()),
+            notes: None,
+            platform: "MS-DOS".to_string(),
+            sort_title: None,
+            max_players: None,
+            rating: None,
+            completed: false,
+        };
+
+        // Pre-populate cache with metadata + game data
+        let cache_dir = temp_cache.path().join("games").join("cached-game2");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::write(cache_dir.join("dosbox.conf"), "[autoexec]\nc:\ngame.exe").unwrap();
+        let exodos_dir = cache_dir.join("eXoDOS");
+        fs::create_dir_all(&exodos_dir).unwrap();
+        fs::write(exodos_dir.join("game.dat"), "data").unwrap();
+
+        // Should succeed despite source being unavailable
+        let result = copy_game(&game, &config, None).unwrap();
+        assert_eq!(result, cache_dir);
     }
 
     #[test]

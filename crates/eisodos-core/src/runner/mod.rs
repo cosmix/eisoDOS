@@ -60,23 +60,27 @@ pub fn prepare_game(
     config: &EisodosConfig,
     on_progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<PreparedGame, EisodosError> {
-    let games_root = config.resolved_games_root().ok_or_else(|| {
-        EisodosError::Runner("games_root / source_path not configured".to_string())
-    })?;
-
     let cache_manager = CacheManager::new(config);
     let was_cached = cache_manager.is_cached(game);
 
     if !was_cached {
+        let games_root = config.resolved_games_root().ok_or_else(|| {
+            EisodosError::Runner("games_root / source_path not configured".to_string())
+        })?;
         validate_games_root(games_root)?;
     }
 
     tracing::info!("Copying game files for '{}'", game.title);
     let cached_dir = copy::copy_game(game, config, on_progress)?;
 
+    // Use games_root for adapt_conf if available, otherwise fall back to
+    // cached_dir (for cached games when source is unavailable).
     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
     let root_folder_normalized = root_folder.replace('\\', "/");
-    let game_source_dir = games_root.join(&root_folder_normalized);
+    let game_source_dir = config
+        .resolved_games_root()
+        .map(|root| root.join(&root_folder_normalized))
+        .unwrap_or_else(|| cached_dir.clone());
 
     tracing::info!("Adapting DOSBox configuration");
     let conf_path = dosbox_conf::adapt_conf(
