@@ -1,3 +1,4 @@
+use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::EisodosError;
 use quick_xml::de::from_reader;
@@ -84,7 +85,11 @@ impl TryFrom<GameXml> for Game {
             root_folder: xml.root_folder,
             application_path: xml.application_path,
             notes: xml.notes,
-            platform: xml.platform.unwrap_or_else(|| "MS-DOS".to_string()),
+            platform: xml
+                .platform
+                .as_deref()
+                .map(Platform::from_xml_str)
+                .unwrap_or(Platform::Dos),
             sort_title: xml.sort_title,
             max_players: xml.max_players,
             rating: xml.rating,
@@ -199,7 +204,7 @@ mod tests {
 
         assert_eq!(games[2].id, "ghi-789");
         assert_eq!(games[2].title, "Commander Keen");
-        assert_eq!(games[2].platform, "MS-DOS");
+        assert_eq!(games[2].platform, Platform::Dos);
 
         assert_eq!(games[4].id, "mno-345");
         assert!(games[4].completed);
