@@ -158,6 +158,9 @@ fn extract_game_metadata(
         .map_err(|e| EisodosError::Runner(format!("Failed to open metadata zip: {}", e)))?;
 
     let prefix = format!("{}/", root_folder);
+    // LaunchBox XML may use different case than zip entries (e.g. eXoWin3X vs eXoWin3x).
+    // Use case-insensitive matching since these are Windows-origin paths.
+    let prefix_lower = prefix.to_ascii_lowercase();
     let mut extracted_count = 0;
 
     for i in 0..archive.len() {
@@ -166,7 +169,7 @@ fn extract_game_metadata(
             .map_err(|e| EisodosError::Runner(format!("Failed to access zip entry: {}", e)))?;
 
         let entry_name = entry.name().to_string();
-        if !entry_name.starts_with(&prefix) {
+        if !entry_name.to_ascii_lowercase().starts_with(&prefix_lower) {
             continue;
         }
 
@@ -584,7 +587,6 @@ mod tests {
             cache_dir: temp_cache.path().to_path_buf(),
             index_path: temp_cache.path().join("index.bin"),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
@@ -658,6 +660,48 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_game_metadata_case_insensitive_prefix() {
+        use std::io::Write;
+
+        // LaunchBox XML may use different case than zip entry paths
+        // (e.g. eXoWin3X vs eXoWin3x). Extraction must match case-insensitively.
+        let temp_dir = TempDir::new().unwrap();
+        let zip_path = temp_dir.path().join("Content").join("!Win3Xmetadata.zip");
+        fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip_writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        // Zip uses lowercase 'x' in eXoWin3x
+        zip_writer
+            .start_file("eXo/eXoWin3x/!win3x/TestGame/dosbox.conf", options)
+            .unwrap();
+        zip_writer.write_all(b"[autoexec]\nc:\ngame.exe").unwrap();
+        zip_writer
+            .start_file("eXo/eXoWin3x/!win3x/TestGame/launch.bat", options)
+            .unwrap();
+        zip_writer.write_all(b"@echo off").unwrap();
+        zip_writer.finish().unwrap();
+
+        let dest = temp_dir.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+
+        // Root folder from XML uses uppercase 'X' in eXoWin3X
+        let result = extract_game_metadata(
+            temp_dir.path(),
+            "eXo/eXoWin3X/!win3x/TestGame",
+            &dest,
+            "Content/!Win3Xmetadata.zip",
+        );
+        assert!(result.is_ok());
+        assert!(
+            dest.join("dosbox.conf").exists(),
+            "dosbox.conf should be extracted despite case mismatch"
+        );
+        assert!(dest.join("launch.bat").exists());
+    }
+
+    #[test]
     fn test_copy_game_cached_without_source() {
         let temp_cache = TempDir::new().unwrap();
 
@@ -667,7 +711,6 @@ mod tests {
             cache_dir: temp_cache.path().to_path_buf(),
             index_path: temp_cache.path().join("index.bin"),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
@@ -709,7 +752,6 @@ mod tests {
             cache_dir: temp_cache.path().to_path_buf(),
             index_path: temp_cache.path().join("index.bin"),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,

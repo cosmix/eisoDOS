@@ -184,3 +184,101 @@ The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already con
 - These are metadata labels (alternative titles, regional names) NOT separate playable versions
 - Only 1 `<AdditionalApplication>` entry exists (a utility, not a game variant)
 - AlternateNames do not require special handling in launcher
+
+## eXoWin3x Distribution Structure
+
+The eXoWin3x collection mirrors eXoDOS with Windows 3.x games (1,140 titles):
+
+```
+<exowin3x_root>/
+  Content/
+    XOWin3xMetadata.zip       <- LaunchBox XML at xml/Windows 3x.xml
+    !Win3Xmetadata.zip        <- Per-game metadata: eXo/eXoWin3x/!win3x/<game>/{dosbox.conf, *.bat}
+  eXo/
+    eXoWin3x/
+      *.zip                   <- Individual game data archives (bat_stem.zip)
+```
+
+### Key Differences from eXoDOS
+
+| Aspect | eXoDOS | eXoWin3x |
+|--------|--------|----------|
+| XML catalog | `xml/all/MS-DOS.xml` | `xml/Windows 3x.xml` |
+| XML zip archive | `Content/XODOSMetadata.zip` | `Content/XOWin3xMetadata.zip` |
+| Metadata zip | `Content/!DOSmetadata.zip` | `Content/!Win3Xmetadata.zip` |
+| Game data dir | `eXo/eXoDOS/` | `eXo/eXoWin3x/` |
+| Metadata path | `eXo/eXoDOS/!dos/<game>/` | `eXo/eXoWin3x/!win3x/<game>/` |
+| Platform tag | `MS-DOS` | `Windows 3x` |
+| Launch pattern | Direct DOS execution | `win runexit <app>` (boots Windows 3.1) |
+| Game count | 7,600+ | 1,140 |
+| Data extraction subdir | `eXoDOS/` under cache | `eXoWin3x/` under cache |
+
+### XML Format
+
+Identical LaunchBox XML format with Platform field = "Windows 3x":
+- `<ApplicationPath>eXo\eXoWin3X\!win3x\MSEnt3\Microsoft Entertainment Pack 3 (1991).bat</ApplicationPath>`
+- `<RootFolder>eXo\eXoWin3X\!win3x\MSEnt3</RootFolder>`
+- `<Platform>Windows 3x</Platform>`
+
+### Game Launch Mechanism
+
+Win3x games use DOSBox with Windows 3.1 installed inside the game directory:
+
+```ini
+[autoexec]
+mount c .\eXoWin3x\3DUP
+c:
+win runexit AUTORUN
+exit
+```
+
+Each game zip contains a FULL Windows 3.1 installation (~243 files in WINDOWS/) plus game data.
+The `runexit` utility auto-exits Windows when the game quits.
+
+## Shared Win3.1 Base — Hardlink Optimization
+
+Each Win3x game zip duplicates the core Windows 3.1 files (~10MB). Strategy:
+
+1. **Cache base once**: Extract Win3.1 base from first game to `{cache_dir}/win31-base/`
+   Files: WINDOWS/ directory + CONFIG.SYS + AUTOEXEC.BAT
+2. **Extract game normally**: Each game cached to `{cache_dir}/games/{game_id}/` as usual
+3. **Replace duplicates with hardlinks**: After extraction, scan WINDOWS/ directory -
+   replace files matching the base (same name + same size) with hardlinks
+4. **Game-specific files remain real**: WIN.INI, .GRP files, drivers, game data stay as real files
+5. **Result**: Each cached game is a complete isolated C: drive sharing disk blocks for common files
+
+Hardlink fallback: silently skip on cross-device or permission errors (e.g., if cache is on
+different filesystem than base, or filesystem doesn't support hardlinks).
+
+## Hardcoded Paths Requiring Parameterization
+
+Current eXoDOS-specific hardcodings that need CollectionSource abstraction:
+
+### catalog/mod.rs (XML resolution)
+- Line 31: `"xml/all/MS-DOS.xml"` — extracted XML check path
+- Line 37: `"xml".join("MS-DOS.xml")` — cached XML path
+- Line 43: `"Content/XODOSMetadata.zip"` — source metadata archive
+- Line 68: `"xml/all/MS-DOS.xml"` — zip entry name to extract
+
+### runner/copy.rs (game extraction)
+- Line 100: `dest.join("eXoDOS")` — game data extraction check
+- Line 123: `"Content/!DOSmetadata.zip"` — metadata zip path
+- Line 201: `games_root.join("eXo/eXoDOS")` — game data zip directory
+- Line 207: `dest.join("eXoDOS")` — extraction destination subdir
+
+### catalog/game.rs (defaults)
+- Line 25: `"MS-DOS".to_string()` — default platform (will become Platform::Dos enum)
+
+### Architecture Decision: CollectionSource Pattern
+All hardcoded paths are encapsulated in `CollectionSource` struct with factory methods:
+- `CollectionSource::exodos()` — all eXoDOS-specific paths
+- `CollectionSource::win3x()` — all eXoWin3x-specific paths
+- `Platform::collection_source()` — derive from Platform enum
+
+## eXoWin3x Support
+
+eisodos supports both eXoDOS and eXoWin3x collections. The Platform enum (Dos, Win3x) and CollectionSource struct centralize all collection-specific constants. Config has win3x_source_path for the Win3x root. Multi-XML catalog loading merges both sources into a single GameIndex.
+
+Win3x games share a common Windows 3.1 base (WINDOWS directory, CONFIG.SYS, AUTOEXEC.BAT) extracted once to cache_dir/win31-base and hardlinked into each game's cache for disk space savings.
+
+Key files: catalog/game.rs (Platform, CollectionSource), config.rs (load_index, resolved_win3x_root), runner/mod.rs (resolved_root_for_platform, prepare_game with win31 base), runner/copy.rs (ensure_win31_base, apply_win31_hardlinks).

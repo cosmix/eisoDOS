@@ -60,3 +60,23 @@
 **What happened:** Initial path rewriter only converted quoted Windows paths like `".\path"`, but unquoted commands like `mount c .\path` were passed through unchanged. DOSBox mount commands failed.
 **Why:** Assumed all paths would be quoted, but DOSBox conf files use both quoted and unquoted forms.
 **How to avoid:** Handle both forms: capture optional quotes, rewrite the path, preserve the quotes. Pattern: `"?(\\.[^"]*)"?` to match both quoted and unquoted Windows-style paths.
+
+## TUI reload_games Bypassed Multi-Source Loading
+
+What happened: TUI called catalog::resolve_xml_path() + GameIndex::load_or_build() (DOS-only) instead of config.load_index() which handles both DOS and Win3x. Win3x games were invisible in TUI.
+
+Why: TUI code was written before multi-source support. CLI commands were updated but TUI was missed.
+
+How to avoid: When adding multi-source support, update ALL callers. Use config.load_index() as the single entry point everywhere.
+
+## Config Editor Used Wrong Games Root for Win3x
+
+What happened: TUI config editor always used resolved_games_root() (DOS) instead of platform-aware root resolution.
+
+How to avoid: Always match on game.platform when resolving games_root.
+
+## Pre-commit Hook Shell Incompatibility
+
+What happened: .git/hooks/pre-commit uses bin/sh but contains bash syntax (arrays, [[]], +=).
+
+How to avoid: Use bin/bash for hooks with bash features.

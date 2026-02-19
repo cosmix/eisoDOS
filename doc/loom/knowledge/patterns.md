@@ -150,3 +150,23 @@ frame.render_stateful_widget(list_widget, area, &mut list_state);
   - Full path to executable
 - Format: `DOSBox: {variant} ({kind}) at {path}`
 - Helps users verify correct DOSBox installation detected
+
+## CollectionSource Pattern
+
+### Overview
+All collection-specific paths (XML filenames, zip names, data prefixes) are centralized in
+`CollectionSource` factory methods (`exodos()` and `win3x()`). The `Platform` enum dispatches
+to the correct source via `platform.collection_source()`.
+
+### Key Rule
+NEVER hardcode eXoDOS/eXoWin3x paths outside `CollectionSource`. All code must go through:
+- `game.platform.collection_source()` for per-game context
+- `CollectionSource::win3x()` or `CollectionSource::exodos()` for platform-level context
+
+### Multi-Source Index Loading
+Use `config.load_index()` (not `resolve_xml_path` + `load_or_build`) to get a merged index
+containing both DOS and Win3x games. All UI entry points (TUI, CLI) must use this method.
+
+### Platform-Aware Root Resolution
+Use `runner::resolved_root_for_platform()` or match on `game.platform` to get the correct
+games root (`resolved_games_root()` for DOS, `resolved_win3x_root()` for Win3x).

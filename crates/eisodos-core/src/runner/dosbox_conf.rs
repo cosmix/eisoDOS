@@ -326,6 +326,38 @@ fn rewrite_unquoted_mount(line: &str, game_dir: &Path, cached_dir: &Path) -> Str
     result_parts.join(" ")
 }
 
+/// Resolves a relative path against a base directory, matching each component
+/// case-insensitively against the actual filesystem. This handles the common
+/// case where DOSBox .conf files use Windows-style casing that differs from
+/// the actual extracted filenames on a case-sensitive Linux filesystem.
+/// Falls back to the literal component when no match is found (e.g. when the
+/// base directory doesn't exist or is on an unmounted drive).
+fn resolve_path_case_insensitive(base: &Path, relative: &str) -> PathBuf {
+    let mut current = base.to_path_buf();
+    for component in relative.split('/') {
+        if component.is_empty() {
+            continue;
+        }
+        let exact = current.join(component);
+        if exact.exists() {
+            current = exact;
+        } else if let Ok(entries) = fs::read_dir(&current) {
+            let found = entries.filter_map(|e| e.ok()).find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(component)
+            });
+            current = match found {
+                Some(entry) => entry.path(),
+                None => exact,
+            };
+        } else {
+            current = exact;
+        }
+    }
+    current
+}
+
 fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String {
     if token.starts_with('/') || (token.len() > 1 && token.as_bytes().get(1) == Some(&b':')) {
         return token.to_string();
@@ -359,7 +391,7 @@ fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String
     let result_path = if cleaned.is_empty() || cleaned == "." {
         base_dir.to_path_buf()
     } else {
-        base_dir.join(cleaned)
+        resolve_path_case_insensitive(base_dir, cleaned)
     };
 
     path_to_dosbox_string(&result_path)
@@ -949,5 +981,68 @@ exit
             assert!(output.contains("output=opengl"));
         }
         assert!(output.contains("mididevice=auto"));
+    }
+
+    #[test]
+    fn test_resolve_path_case_insensitive() {
+        let temp = TempDir::new().unwrap();
+        let base = temp.path();
+
+        // Create directory with uppercase name (as extracted from zip)
+        fs::create_dir_all(base.join("eXoWin3x/MSEncart/CD")).unwrap();
+        fs::write(base.join("eXoWin3x/MSEncart/CD/cd.iso"), "fake-iso").unwrap();
+
+        // Resolve with lowercase 'cd' (as referenced in dosbox.conf)
+        let resolved = resolve_path_case_insensitive(base, "eXoWin3x/MSEncart/cd/cd.iso");
+        assert!(
+            resolved.exists(),
+            "Case-insensitive resolution should find CD/cd.iso via cd/cd.iso: {:?}",
+            resolved
+        );
+        // The resolved directory component should be the actual case on disk
+        assert!(
+            resolved.to_string_lossy().contains("/CD/"),
+            "Should resolve to actual case 'CD': {:?}",
+            resolved
+        );
+    }
+
+    #[test]
+    fn test_resolve_path_case_insensitive_fallback() {
+        let temp = TempDir::new().unwrap();
+        let base = temp.path();
+
+        // Path that doesn't exist — should return the literal join
+        let resolved = resolve_path_case_insensitive(base, "nonexistent/path/file.txt");
+        assert_eq!(resolved, base.join("nonexistent/path/file.txt"));
+    }
+
+    #[test]
+    fn test_rewrite_unquoted_mount_case_insensitive() {
+        let temp = TempDir::new().unwrap();
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = temp.path();
+
+        // Simulate extracted game data with uppercase CD directory
+        fs::create_dir_all(cached_dir.join("eXoWin3x/MSEncart/CD")).unwrap();
+        fs::write(cached_dir.join("eXoWin3x/MSEncart/CD/cd.iso"), "fake-iso").unwrap();
+
+        // dosbox.conf references lowercase 'cd'
+        let input = r#"
+[autoexec]
+mount c .\eXoWin3x\MSEncart
+imgmount d .\eXoWin3x\MSEncart\cd\cd.iso -t cdrom
+c:
+exit
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        // The imgmount path should resolve to the actual case on disk
+        assert!(
+            output.contains("/CD/cd.iso"),
+            "Should resolve lowercase 'cd' to uppercase 'CD': {}",
+            output
+        );
     }
 }

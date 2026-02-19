@@ -60,6 +60,5 @@ Binary output: `target/release/eisodos`
 
 ## Known Issues
 
-- `source_path` config field used inconsistently: as XML file path (parser) and as root directory (runner). Needs split into `xml_path` + `games_root`.
 - Runner hardcodes `eXo/eXoDOS/!dos` instead of using `game.root_folder` from XML.
 - No automated eXoDOS setup — users must manually extract metadata zips.

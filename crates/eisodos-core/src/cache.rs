@@ -141,7 +141,6 @@ mod tests {
             cache_dir,
             index_path,
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,

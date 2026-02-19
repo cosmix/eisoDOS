@@ -10,8 +10,10 @@ use ratatui::prelude::*;
 use ratatui::widgets::{ListState, ScrollbarState};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +59,7 @@ impl fmt::Display for SortOrder {
     }
 }
 
-pub(super) const SETTINGS_FIELD_COUNT: usize = 6;
+pub(super) const SETTINGS_FIELD_COUNT: usize = 5;
 
 pub(super) struct SettingsForm {
     pub fields: [String; SETTINGS_FIELD_COUNT],
@@ -72,12 +74,11 @@ pub(super) struct SettingsForm {
 impl SettingsForm {
     pub fn field_label(index: usize) -> &'static str {
         match index {
-            0 => "Source Path",
-            1 => "Games Root (optional)",
+            0 => "eXoDOS Source Path",
+            1 => "eXoWin3x Source Path",
             2 => "Preferred DOSBox",
             3 => "MT-32 ROM Dir (optional)",
             4 => "DOSBox Path (optional)",
-            5 => "Win3x Source Path",
             _ => "",
         }
     }
@@ -91,7 +92,13 @@ impl SettingsForm {
                     "/path/to/eXoDOS"
                 }
             }
-            1 => "leave empty to auto-detect from source path",
+            1 => {
+                if cfg!(target_os = "windows") {
+                    "Z:\\eXoWin3x"
+                } else {
+                    "/path/to/eXoWin3x"
+                }
+            }
             2 => "press Enter to select",
             3 => {
                 if cfg!(target_os = "windows") {
@@ -105,13 +112,6 @@ impl SettingsForm {
                     "C:\\DOSBox-X\\dosbox-x.exe"
                 } else {
                     "/usr/bin/dosbox-x"
-                }
-            }
-            5 => {
-                if cfg!(target_os = "windows") {
-                    "Z:\\eXoWin3x"
-                } else {
-                    "/path/to/eXoWin3x"
                 }
             }
             _ => "",
@@ -609,38 +609,96 @@ impl App {
             }
         };
 
-        // Recheck: drive may have been mounted/unmounted since last check
-        self.games_root_available = Self::check_games_root(&self.config);
-
-        let game = match self.selected_game() {
-            Some(g) => g,
+        // Grab platform + id before mutable borrows
+        let (game_platform, game_id) = match self.selected_game() {
+            Some(g) => (g.platform, g.id.clone()),
             None => {
                 self.message = Some("No game selected.".to_string());
                 return Ok(());
             }
         };
 
-        if !self.games_root_available && !self.cached_set.contains(&game.id) {
+        // Recheck the correct root for this game's platform
+        let root_available = match game_platform {
+            Platform::Win3x => self
+                .config
+                .resolved_win3x_root()
+                .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
+                .unwrap_or(false),
+            _ => Self::check_games_root(&self.config),
+        };
+        self.games_root_available = Self::check_games_root(&self.config);
+
+        if !root_available && !self.cached_set.contains(&game_id) {
             self.message =
                 Some("Cannot launch: drive is not mounted and game is not cached.".to_string());
             return Ok(());
         }
 
-        let is_cached = self.cached_set.contains(&game.id);
+        let is_cached = self.cached_set.contains(&game_id);
+
+        let game = self.selected_game().unwrap();
 
         self.exit_tui()?;
 
-        if !is_cached {
-            println!("Downloading: {}", game.title);
-        }
+        // Shared state for the background spinner thread.
+        let progress = Arc::new(AtomicUsize::new(0));
+        let total_files = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let downloading = Arc::new(AtomicBool::new(!is_cached));
 
-        let progress_cb = |current: usize, total: usize| {
-            eprint!("\rExtracting: {}/{} files", current, total);
-            if current == total {
-                eprintln!();
+        let spinner_done = Arc::clone(&done);
+        let spinner_progress = Arc::clone(&progress);
+        let spinner_total = Arc::clone(&total_files);
+        let spinner_downloading = Arc::clone(&downloading);
+        let title_for_spinner = game.title.clone();
+
+        let spinner_handle = std::thread::spawn(move || {
+            const FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+            let mut tick: usize = 0;
+            let mut stderr = io::stderr();
+            let mut was_downloading = true;
+            while !spinner_done.load(Ordering::Relaxed) {
+                let f = FRAMES[tick % FRAMES.len()];
+                let cur = spinner_progress.load(Ordering::Relaxed);
+                let tot = spinner_total.load(Ordering::Relaxed);
+                let is_downloading = cur == 0 && spinner_downloading.load(Ordering::Relaxed);
+                if is_downloading {
+                    let _ = write!(stderr, "\r\x1b[2K{} Downloading: {}", f, title_for_spinner);
+                } else if tot > 0 {
+                    if was_downloading {
+                        // Finalize the downloading line before moving to extracting.
+                        let _ = write!(
+                            stderr,
+                            "\r\x1b[2K\u{2714} Downloaded: {}\n",
+                            title_for_spinner
+                        );
+                    }
+                    let _ = write!(stderr, "\r\x1b[2K{} Extracting: {}/{} files", f, cur, tot);
+                }
+                was_downloading = is_downloading;
+                let _ = stderr.flush();
+                tick += 1;
+                std::thread::sleep(Duration::from_millis(80));
             }
+        });
+
+        let cb_progress = Arc::clone(&progress);
+        let cb_total = Arc::clone(&total_files);
+        let cb_downloading = Arc::clone(&downloading);
+        let progress_cb = move |current: usize, total: usize| {
+            cb_downloading.store(false, Ordering::Relaxed);
+            cb_total.store(total, Ordering::Relaxed);
+            cb_progress.store(current, Ordering::Relaxed);
         };
-        match runner::prepare_game(game, &self.config, Some(&progress_cb)) {
+        let prepare_result = runner::prepare_game(game, &self.config, Some(&progress_cb));
+
+        // Stop the spinner thread and clear the line.
+        done.store(true, Ordering::Relaxed);
+        let _ = spinner_handle.join();
+        eprint!("\r\x1b[2K");
+
+        match prepare_result {
             Ok(prepared) => {
                 println!("Launching: {}", game.title);
                 match runner::launch_game(&prepared, dosbox) {
@@ -734,7 +792,7 @@ impl App {
         let fields = [
             self.config.source_path.display().to_string(),
             self.config
-                .games_root
+                .win3x_source_path
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
@@ -746,11 +804,6 @@ impl App {
                 .unwrap_or_default(),
             self.config
                 .dosbox_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            self.config
-                .win3x_source_path
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
@@ -796,12 +849,12 @@ impl App {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
-            let new_val = form.fields[5].trim().to_string();
+            let new_val = form.fields[1].trim().to_string();
             old != new_val
         };
 
         self.config.source_path = new_source;
-        self.config.games_root = if form.fields[1].trim().is_empty() {
+        self.config.win3x_source_path = if form.fields[1].trim().is_empty() {
             None
         } else {
             Some(PathBuf::from(form.fields[1].trim()))
@@ -821,15 +874,16 @@ impl App {
         } else {
             Some(PathBuf::from(form.fields[4].trim()))
         };
-        self.config.win3x_source_path = if form.fields[5].trim().is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(form.fields[5].trim()))
-        };
 
         self.config.save().context("Failed to save config")?;
 
         if source_changed || win3x_changed || self.games.is_empty() {
+            // Source directories changed — invalidate the cached index so it
+            // is rebuilt from the new XML sources rather than serving stale data
+            // (e.g. a DOS-only cache when Win3x was just added).
+            if source_changed || win3x_changed {
+                let _ = std::fs::remove_file(&self.config.index_path);
+            }
             self.reload_games()?;
         }
         self.dosbox = resolve(&self.config);
@@ -1018,7 +1072,7 @@ impl App {
             Platform::Win3x => self.config.resolved_win3x_root(),
             _ => self.config.resolved_games_root(),
         }
-        .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
+        .ok_or_else(|| anyhow::anyhow!("source_path not configured"))?;
 
         let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
         let root_folder_normalized = root_folder.replace('\\', "/");
@@ -1087,7 +1141,7 @@ impl App {
                 Platform::Win3x => self.config.resolved_win3x_root(),
                 _ => self.config.resolved_games_root(),
             }
-            .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
+            .ok_or_else(|| anyhow::anyhow!("source_path not configured"))?;
 
             let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
             let root_folder_normalized = root_folder.replace('\\', "/");

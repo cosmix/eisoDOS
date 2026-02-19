@@ -409,22 +409,11 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(Color::Cyan),
         )
     } else if !app.games_root_available {
-        let path = app
-            .config
-            .games_root
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .or_else(|| {
-                let sp = &app.config.source_path;
-                if !sp.as_os_str().is_empty() {
-                    Some(sp.display().to_string())
-                } else {
-                    None
-                }
-            });
-        let msg = match path {
-            Some(p) => format!("Games directory unavailable: {}", p),
-            None => "Games directory not configured".to_string(),
+        let sp = &app.config.source_path;
+        let msg = if !sp.as_os_str().is_empty() {
+            format!("Games directory unavailable: {}", sp.display())
+        } else {
+            "Games directory not configured".to_string()
         };
         Span::styled(msg, Style::default().fg(Color::LightRed))
     } else if let Some(ref dosbox) = app.dosbox {
@@ -444,7 +433,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let left = Paragraph::new(Line::from(vec![Span::raw(" "), left_span]));
     f.render_widget(left, bottom_chunks[0]);
 
-    let keybindings = "Enter: Launch │ Tab: Sort │ P: Platform │ ^F: Cached │ Del: Delete │ F2: Settings │ F3: Config │ ^Q: Quit";
+    let keybindings = "Enter: Launch │ Tab: Sort │ ^P: Platform │ ^F: Cached │ Del: Delete │ F2: Settings │ F3: Config │ ^Q: Quit";
     let right = Paragraph::new(Line::from(Span::styled(
         keybindings,
         Style::default().fg(Color::DarkGray),

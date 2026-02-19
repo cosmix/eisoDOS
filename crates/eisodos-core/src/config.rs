@@ -15,10 +15,6 @@ pub struct EisodosConfig {
     pub cache_dir: PathBuf,
     pub index_path: PathBuf,
     pub preferred_dosbox: Option<String>,
-    /// Root directory of the eXoDOS collection. If not set, falls back to source_path
-    /// when source_path is a directory.
-    #[serde(default)]
-    pub games_root: Option<PathBuf>,
     /// Directory containing MT-32 ROM files and SoundCanvas soundfont.
     /// When set, dosbox conf files will have mt32.romdir / romdir / soundfont paths
     /// rewritten to point here, enabling MT-32 sound in games.
@@ -57,7 +53,6 @@ impl Default for EisodosConfig {
             cache_dir,
             index_path,
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
@@ -91,14 +86,8 @@ impl EisodosConfig {
         }
     }
 
-    /// Returns the eXoDOS root directory.
-    /// Uses `games_root` if set, otherwise falls back to `source_path` if it's a directory.
+    /// Returns the eXoDOS root directory from `source_path` if it's a non-empty directory.
     pub fn resolved_games_root(&self) -> Option<&Path> {
-        if let Some(ref root) = self.games_root {
-            if !root.as_os_str().is_empty() {
-                return Some(root);
-            }
-        }
         if !self.source_path.as_os_str().is_empty() && self.source_path.is_dir() {
             return Some(&self.source_path);
         }
@@ -266,7 +255,6 @@ mod tests {
             cache_dir: cache_dir.clone(),
             index_path: index_path.clone(),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
@@ -282,27 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolved_games_root_with_games_root_set() {
-        let temp_dir = TempDir::new().unwrap();
-        let games_root = temp_dir.path().join("games");
-        std::fs::create_dir_all(&games_root).unwrap();
-
-        let config = EisodosConfig {
-            source_path: PathBuf::new(),
-            cache_dir: temp_dir.path().join("cache"),
-            index_path: temp_dir.path().join("index.bin"),
-            preferred_dosbox: None,
-            games_root: Some(games_root.clone()),
-            mt32_rom_dir: None,
-            dosbox_path: None,
-            win3x_source_path: None,
-        };
-
-        assert_eq!(config.resolved_games_root(), Some(games_root.as_path()));
-    }
-
-    #[test]
-    fn test_resolved_games_root_fallback_to_source_path() {
+    fn test_resolved_games_root_from_source_path() {
         let temp_dir = TempDir::new().unwrap();
         let source = temp_dir.path().to_path_buf();
 
@@ -311,7 +279,6 @@ mod tests {
             cache_dir: temp_dir.path().join("cache"),
             index_path: temp_dir.path().join("index.bin"),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
@@ -327,7 +294,6 @@ mod tests {
             cache_dir: PathBuf::from("/tmp/cache"),
             index_path: PathBuf::from("/tmp/index.bin"),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
@@ -343,7 +309,6 @@ mod tests {
             cache_dir: PathBuf::from("/tmp/cache"),
             index_path: PathBuf::from("/tmp/index.bin"),
             preferred_dosbox: None,
-            games_root: None,
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
