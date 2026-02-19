@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
-use eisodos_core::catalog::{self, Game, GameIndex};
+use eisodos_core::catalog::{Game, GameIndex};
 use eisodos_core::resolver::{self, resolve, ResolvedDosbox};
 use eisodos_core::runner::dosbox_overrides;
 use eisodos_core::{cache::CacheManager, runner, EisodosConfig, Platform};
@@ -843,23 +843,15 @@ impl App {
         let (games, message) = if self.config.source_path.as_os_str().is_empty() {
             (Vec::new(), Some("source_path not configured.".to_string()))
         } else {
-            match catalog::resolve_xml_path(&self.config.source_path, &self.config.cache_dir) {
-                Ok(xml_path) => {
-                    match GameIndex::load_or_build(&xml_path, &self.config.index_path) {
-                        Ok(index) => {
-                            let games = index.into_games();
-                            let msg = if games.is_empty() {
-                                Some(
-                                    "No games found. Check your source path configuration."
-                                        .to_string(),
-                                )
-                            } else {
-                                None
-                            };
-                            (games, msg)
-                        }
-                        Err(e) => Self::fallback_to_cache(&self.config.index_path, e),
-                    }
+            match self.config.load_index() {
+                Ok(index) => {
+                    let games = index.into_games();
+                    let msg = if games.is_empty() {
+                        Some("No games found. Check your source path configuration.".to_string())
+                    } else {
+                        None
+                    };
+                    (games, msg)
                 }
                 Err(e) => Self::fallback_to_cache(&self.config.index_path, e),
             }
@@ -1016,16 +1008,17 @@ impl App {
         dosbox_overrides::write_overrides(&editor.cached_dir, &overrides)
             .context("Failed to write overrides")?;
 
-        let games_root = self
-            .config
-            .resolved_games_root()
-            .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
-
         let game = self
             .games
             .iter()
             .find(|g| g.id == editor.game_id)
             .ok_or_else(|| anyhow::anyhow!("Game not found in catalog"))?;
+
+        let games_root = match game.platform {
+            Platform::Win3x => self.config.resolved_win3x_root(),
+            _ => self.config.resolved_games_root(),
+        }
+        .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
 
         let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
         let root_folder_normalized = root_folder.replace('\\', "/");
@@ -1081,11 +1074,6 @@ impl App {
         self.needs_redraw = true;
 
         if status.success() {
-            let games_root = self
-                .config
-                .resolved_games_root()
-                .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
-
             let game_id = editor_state.game_id.clone();
             let cached_dir = editor_state.cached_dir.clone();
 
@@ -1094,6 +1082,12 @@ impl App {
                 .iter()
                 .find(|g| g.id == game_id)
                 .ok_or_else(|| anyhow::anyhow!("Game not found in catalog"))?;
+
+            let games_root = match game.platform {
+                Platform::Win3x => self.config.resolved_win3x_root(),
+                _ => self.config.resolved_games_root(),
+            }
+            .ok_or_else(|| anyhow::anyhow!("games_root / source_path not configured"))?;
 
             let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
             let root_folder_normalized = root_folder.replace('\\', "/");

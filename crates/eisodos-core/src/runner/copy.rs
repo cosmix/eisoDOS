@@ -387,8 +387,9 @@ pub fn ensure_win31_base(cache_dir: &Path, games_root: &Path) -> Result<PathBuf,
         return Ok(base_dir);
     }
 
-    // Find first .zip in games_root/eXo/eXoWin3x/
-    let win3x_data_dir = games_root.join("eXo/eXoWin3x");
+    // Find first .zip in games_root/{game_data_prefix}/
+    let source = crate::catalog::game::CollectionSource::win3x();
+    let win3x_data_dir = games_root.join(source.game_data_prefix);
     if !win3x_data_dir.exists() {
         return Err(EisodosError::Runner(format!(
             "Win3x data directory not found: {}",
