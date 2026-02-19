@@ -57,10 +57,27 @@ fn draw_main(f: &mut Frame, app: &mut App) {
 }
 
 pub(super) fn render_logo(f: &mut Frame, area: Rect) {
+    let logo_lines = LOGO.lines().count() as u16;
+    let logo_area = Rect { height: logo_lines, ..area };
     let logo = Paragraph::new(LOGO)
         .style(Style::default().fg(Color::Cyan))
         .alignment(Alignment::Center);
-    f.render_widget(logo, area);
+    f.render_widget(logo, logo_area);
+
+    // Version on the line below the logo, right-aligned
+    if area.height > logo_lines {
+        let ver_area = Rect {
+            y: area.y + logo_lines,
+            height: 1,
+            ..area
+        };
+        let ver = Paragraph::new(Span::styled(
+            env!("EISODOS_VERSION"),
+            Style::default().fg(Color::DarkGray),
+        ))
+        .alignment(Alignment::Right);
+        f.render_widget(ver, ver_area);
+    }
 }
 
 fn render_search_bar(f: &mut Frame, app: &App, area: Rect) {
@@ -114,8 +131,7 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
     let items: Vec<ListItem> = app
         .filtered
         .iter()
-        .enumerate()
-        .map(|(list_idx, (game_idx, _))| {
+        .map(|(game_idx, _)| {
             let game = &app.games[*game_idx];
             let is_cached = app.cached_set.contains(&game.id);
 
@@ -174,13 +190,7 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
             };
             let line2 = Line::from(Span::styled(meta, Style::default().fg(Color::DarkGray)));
 
-            let bg = if list_idx % 2 == 1 {
-                Color::Indexed(235)
-            } else {
-                Color::Reset
-            };
-
-            ListItem::new(vec![line1, line2]).style(Style::default().bg(bg))
+            ListItem::new(vec![line1, line2, Line::from("")])
         })
         .collect();
 

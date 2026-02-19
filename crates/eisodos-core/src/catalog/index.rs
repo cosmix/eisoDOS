@@ -117,6 +117,20 @@ impl GameIndex {
         &self.games
     }
 
+    /// Load a previously cached index, returning None if the cache doesn't exist or is corrupt.
+    pub fn load_from_cache(cache_path: &Path) -> Option<Self> {
+        if !cache_path.exists() {
+            return None;
+        }
+        let bytes = fs::read(cache_path).ok()?;
+        let (mut index, _): (GameIndex, _) =
+            bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
+        let (id_index, title_index) = Self::build_maps(&index.games);
+        index.id_index = id_index;
+        index.title_index = title_index;
+        Some(index)
+    }
+
     pub fn save_to_cache(&self, path: &Path) -> Result<(), EisodosError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

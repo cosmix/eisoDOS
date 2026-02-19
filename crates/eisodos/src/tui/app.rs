@@ -605,7 +605,13 @@ impl App {
             println!("Downloading: {}", game.title);
         }
 
-        match runner::prepare_game(game, &self.config) {
+        let progress_cb = |current: usize, total: usize| {
+            eprint!("\rExtracting: {}/{} files", current, total);
+            if current == total {
+                eprintln!();
+            }
+        };
+        match runner::prepare_game(game, &self.config, Some(&progress_cb)) {
             Ok(prepared) => {
                 println!("Launching: {}", game.title);
                 match runner::launch_game(&prepared, dosbox) {
@@ -802,10 +808,10 @@ impl App {
                             };
                             (games, msg)
                         }
-                        Err(e) => (Vec::new(), Some(format!("Failed to load games: {}", e))),
+                        Err(e) => Self::fallback_to_cache(&self.config.index_path, e),
                     }
                 }
-                Err(e) => (Vec::new(), Some(format!("XML catalog: {}", e))),
+                Err(e) => Self::fallback_to_cache(&self.config.index_path, e),
             }
         };
 
@@ -818,6 +824,30 @@ impl App {
         self.refresh_cache_status()?;
         self.filter_games();
         Ok(())
+    }
+
+    fn fallback_to_cache(
+        index_path: &std::path::Path,
+        original_error: impl std::fmt::Display,
+    ) -> (Vec<Game>, Option<String>) {
+        match GameIndex::load_from_cache(index_path) {
+            Some(index) => {
+                let count = index.games().len();
+                let games = index.into_games();
+                if games.is_empty() {
+                    (Vec::new(), Some(format!("{}", original_error)))
+                } else {
+                    (
+                        games,
+                        Some(format!(
+                            "Source unavailable (using {} cached games). {}",
+                            count, original_error
+                        )),
+                    )
+                }
+            }
+            None => (Vec::new(), Some(format!("{}", original_error))),
+        }
     }
 
     fn exit_tui(&self) -> Result<()> {

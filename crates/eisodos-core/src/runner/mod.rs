@@ -51,7 +51,15 @@ fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
 }
 
 /// Prepare a game for launch: validate paths, copy/extract game files, adapt DOSBox config.
-pub fn prepare_game(game: &Game, config: &EisodosConfig) -> Result<PreparedGame, EisodosError> {
+///
+/// The `on_progress` callback, if provided, is called for each file extracted from the
+/// game data zip as `(current_entry, total_entries)`. Use this to display extraction
+/// progress to the user.
+pub fn prepare_game(
+    game: &Game,
+    config: &EisodosConfig,
+    on_progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<PreparedGame, EisodosError> {
     let games_root = config.resolved_games_root().ok_or_else(|| {
         EisodosError::Runner("games_root / source_path not configured".to_string())
     })?;
@@ -64,7 +72,7 @@ pub fn prepare_game(game: &Game, config: &EisodosConfig) -> Result<PreparedGame,
     }
 
     tracing::info!("Copying game files for '{}'", game.title);
-    let cached_dir = copy::copy_game(game, config)?;
+    let cached_dir = copy::copy_game(game, config, on_progress)?;
 
     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
     let root_folder_normalized = root_folder.replace('\\', "/");
@@ -99,7 +107,7 @@ pub fn run_game(
     config: &EisodosConfig,
     dosbox: &ResolvedDosbox,
 ) -> Result<(), EisodosError> {
-    let prepared = prepare_game(game, config)?;
+    let prepared = prepare_game(game, config, None)?;
     let status = launch_game(&prepared, dosbox)?;
 
     if status.success() {

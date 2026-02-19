@@ -7,7 +7,11 @@ use zip::ZipArchive;
 use crate::catalog::Game;
 use crate::{EisodosConfig, EisodosError};
 
-pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, EisodosError> {
+pub fn copy_game(
+    game: &Game,
+    config: &EisodosConfig,
+    on_progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<PathBuf, EisodosError> {
     let games_root = config.resolved_games_root().ok_or_else(|| {
         EisodosError::Runner("games_root / source_path not configured".to_string())
     })?;
@@ -71,7 +75,7 @@ pub fn copy_game(game: &Game, config: &EisodosConfig) -> Result<PathBuf, Eisodos
         .as_deref()
         .and_then(application_bat_stem);
 
-    if let Err(e) = extract_game_data_zip(games_root, bat_stem.as_deref(), &dest) {
+    if let Err(e) = extract_game_data_zip(games_root, bat_stem.as_deref(), &dest, on_progress) {
         if !metadata_cached {
             let _ = fs::remove_dir_all(&dest);
         }
@@ -173,6 +177,7 @@ fn extract_game_data_zip(
     games_root: &Path,
     bat_stem: Option<&str>,
     dest: &Path,
+    on_progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(), EisodosError> {
     let exodos_dir = games_root.join("eXo/eXoDOS");
     if !exodos_dir.exists() {
@@ -214,19 +219,27 @@ fn extract_game_data_zip(
 
     fs::create_dir_all(&extract_dest).map_err(EisodosError::Io)?;
 
-    extract_zips_single(&zip_path, &extract_dest)?;
+    extract_zips_single(&zip_path, &extract_dest, on_progress)?;
 
     Ok(())
 }
 
-fn extract_zips_single(zip_path: &Path, dest: &Path) -> Result<(), EisodosError> {
+fn extract_zips_single(
+    zip_path: &Path,
+    dest: &Path,
+    on_progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<(), EisodosError> {
     let file = fs::File::open(zip_path).map_err(EisodosError::Io)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| EisodosError::Runner(format!("Failed to open zip archive: {}", e)))?;
 
     const MAX_ZIP_SIZE: u64 = 2 * 1024 * 1024 * 1024; // 2GB
+    let total = archive.len();
 
-    for i in 0..archive.len() {
+    for i in 0..total {
+        if let Some(cb) = on_progress {
+            cb(i + 1, total);
+        }
         let mut file = archive.by_index(i).map_err(|e| {
             EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
         })?;
@@ -285,7 +298,7 @@ fn extract_zips(source: &Path, dest: &Path) -> Result<(), EisodosError> {
             .unwrap_or(false)
         {
             tracing::debug!("Extracting zip: {:?}", path);
-            extract_zips_single(path, dest)?;
+            extract_zips_single(path, dest, None)?;
         }
     }
     Ok(())
@@ -382,10 +395,10 @@ mod tests {
         fs::create_dir_all(&source_dir).unwrap();
         fs::write(source_dir.join("game.exe"), "binary").unwrap();
 
-        let first_result = copy_game(&game, &config).unwrap();
+        let first_result = copy_game(&game, &config, None).unwrap();
         assert!(first_result.join("game.exe").exists());
 
-        let second_result = copy_game(&game, &config).unwrap();
+        let second_result = copy_game(&game, &config, None).unwrap();
         assert_eq!(first_result, second_result);
     }
 

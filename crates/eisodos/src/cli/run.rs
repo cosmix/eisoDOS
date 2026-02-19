@@ -23,7 +23,14 @@ pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
         println!("Downloading '{}'...", game.title);
     }
 
-    let prepared = runner::prepare_game(game, config).context("Failed to prepare game")?;
+    let progress_cb = |current: usize, total: usize| {
+        eprint!("\rExtracting: {}/{} files", current, total);
+        if current == total {
+            eprintln!();
+        }
+    };
+    let prepared =
+        runner::prepare_game(game, config, Some(&progress_cb)).context("Failed to prepare game")?;
 
     println!("Running '{}' with {}...", game.title, dosbox.variant);
     let status = runner::launch_game(&prepared, &dosbox).context("Failed to launch game")?;

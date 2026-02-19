@@ -139,14 +139,25 @@ impl EisodosConfig {
 
     pub fn load_index(&self) -> Result<crate::catalog::GameIndex, EisodosError> {
         if self.source_path.as_os_str().is_empty() {
-            return Err(EisodosError::Config(format!(
-                "source_path is not configured. Please edit the config file at: {}",
-                Self::config_path().display()
-            )));
+            // No source configured — try cache as last resort
+            return crate::catalog::GameIndex::load_from_cache(&self.index_path)
+                .ok_or_else(|| EisodosError::Config(format!(
+                    "source_path is not configured. Please edit the config file at: {}",
+                    Self::config_path().display()
+                )));
         }
 
-        let xml_path = crate::catalog::resolve_xml_path(&self.source_path, &self.cache_dir)?;
-        crate::catalog::GameIndex::load_or_build(&xml_path, &self.index_path)
+        match crate::catalog::resolve_xml_path(&self.source_path, &self.cache_dir) {
+            Ok(xml_path) => {
+                crate::catalog::GameIndex::load_or_build(&xml_path, &self.index_path)
+            }
+            Err(e) => {
+                // Source unavailable — try the cached index
+                tracing::warn!("Source unavailable ({}), attempting cached index", e);
+                crate::catalog::GameIndex::load_from_cache(&self.index_path)
+                    .ok_or(e)
+            }
+        }
     }
 }
 
