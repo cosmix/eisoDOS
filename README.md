@@ -1,28 +1,31 @@
 # eisoDOS
 
-A lightning fast DOS game launcher for [eXoDOS](https://www.retro-exo.com) collections mounted locally. Runs on Linux, macOS, and Windows. Browse, search, and launch 7,600+ DOS games with DOSBox integration within a couple of seconds. Sub-second filtering/searching, local game caching with on-the-fly ZIP extraction, and automatic DOSBox config adaptation for cached game copies.
+A lightning fast game launcher for [eXoDOS](https://www.retro-exo.com) and [eXoWin3x](https://www.retro-exo.com) collections mounted locally. Runs on Linux, macOS, and Windows. Browse, search, and launch 7,600+ DOS games and 1,100+ Windows 3.x games with DOSBox integration within a couple of seconds. Sub-second filtering/searching, local game caching with on-the-fly ZIP extraction, and automatic DOSBox config adaptation for cached game copies.
 
 ## Features
 
 - **CLI interface** with 7 subcommands: `list`, `run`, `info`, `cache`, `config`, `scan`, `resolve`
 - **TUI interface** (default) with fuzzy search, game details panel, scrollable game list
 - **DOSBox auto-detection** across native installs, Flatpak, and Snap (Linux), Homebrew/.app (macOS), or Program Files/PATH (Windows)
-- **Auto-extraction** of XML catalog, game metadata, and game data from eXoDOS zips
+- **Multi-collection support** for eXoDOS (DOS) and eXoWin3x (Windows 3.x) with per-platform filtering
+- **Auto-extraction** of XML catalog, game metadata, and game data from eXoDOS/eXoWin3x zips
 - **Binary index caching** for fast startup with large catalogs (bincode serialization)
 - **Game file caching** with zip extraction and recursive copy support
+- **Win3.1 base sharing** via hardlinks — a shared Windows 3.1 base is extracted once and hardlinked into each Win3x game cache, saving significant disk space
 - **DOSBox config adaptation** rewrites relative paths for cached game copies
 
 ## Prerequisites
 
 - A DOSBox variant: [DOSBox-X](https://dosbox-x.com) (recommended), [DOSBox Staging](https://dosbox-staging.github.io), or classic [DOSBox](https://www.dosbox.com)
 - An eXoDOS v6 collection (mounted locally or, if you prefer, extracted)
+- Optionally, an eXoWin3x collection for Windows 3.x games
 
 ## Quick Start
 
 1. Install a DOSBox variant (DOSBox-X recommended)
 2. Mount (preferred) or extract (why?!) your eXoDOS v6 collection
 3. Install eisoDOS: `make install` (Linux/macOS) or `cargo install --path crates/eisodos` (all platforms)
-4. Configure: set `source_path` in your config file to your eXoDOS directory
+4. Configure: set `source_path` in your config file to your eXoDOS directory (and optionally `win3x_source_path` for eXoWin3x)
    - Linux/macOS: `~/.config/eisodos/config.toml`
    - Windows: `%APPDATA%\eisodos\config.toml`
 5. Run: `eisodos`
@@ -46,23 +49,19 @@ Example `config.toml`:
 ```toml
 # Linux/macOS
 source_path = "/mnt/exodos"
+win3x_source_path = "/mnt/exowin3x"   # optional
 
 # Windows (mapped network drive or local path)
 source_path = "Z:\\eXoDOS"
-```
-
-Optional: If your games root differs from `source_path` (e.g., a separate partition or mount point):
-
-```toml
-source_path = "/mnt/exodos"
-games_root = "/mnt/games/exodos"
+win3x_source_path = "Z:\\eXoWin3x"    # optional
 ```
 
 eisodos will automatically:
 
-- Extract the XML catalog from `Content/XODOSMetadata.zip`
-- Extract game metadata from `Content/!DOSmetadata.zip` on demand
-- Extract game data from `eXo/eXoDOS/*.zip` when launching games
+- Extract the XML catalog from `Content/XODOSMetadata.zip` (and `Content/XOWin3xMetadata.zip` for Win3x)
+- Extract game metadata from `Content/!DOSmetadata.zip` (and `Content/!Win3Xmetadata.zip`) on demand
+- Extract game data from `eXo/eXoDOS/*.zip` (and `eXo/eXoWin3x/*.zip`) when launching games
+- For Win3x games, create a shared Windows 3.1 base and hardlink common files to save disk space
 
 ### 2. Mount your eXoDOS collection
 
@@ -145,6 +144,7 @@ Opens a terminal UI with:
 - **Search**: Type to fuzzy-search game titles (always active)
 - **Navigate**: Up/Down arrow keys, PageUp/PageDown (jump 20), Home/End
 - **Launch**: Enter to run selected game
+- **Platform filter**: Ctrl+P to cycle between All / DOS / Win3x
 - **Delete cache**: Delete key or Ctrl+D to remove cached game files
 - **Clear search**: Esc
 - **Quit**: Ctrl+Q or Ctrl+C
@@ -152,10 +152,13 @@ Opens a terminal UI with:
 ### CLI commands
 
 ```bash
-eisodos list                    # List all games
+eisodos list                    # List all games (DOS + Win3x)
 eisodos list "doom"             # Fuzzy search for games
+eisodos list --platform dos     # List DOS games only
+eisodos list --platform win3x   # List Win3x games only
 eisodos info "DOOM"             # Show game details
 eisodos run "DOOM"              # Launch a game
+eisodos run "Minesweeper" --platform win3x  # Launch a Win3x game
 eisodos scan                    # Rebuild the game index
 eisodos resolve                 # Show DOSBox installations
 eisodos config show             # Show configuration
@@ -165,9 +168,9 @@ eisodos cache remove <game-id>  # Remove a game from cache
 eisodos cache clear             # Clear entire cache
 ```
 
-## eXoDOS Directory Structure
+## Collection Directory Structures
 
-eisodos expects the following structure relative to your eXoDOS root:
+### eXoDOS
 
 ```text
 <exodos_root>/
@@ -181,6 +184,23 @@ eisodos expects the following structure relative to your eXoDOS root:
     XODOSMetadata.zip             <- Source for catalog XML
     !DOSmetadata.zip              <- Source for game metadata
 ```
+
+### eXoWin3x
+
+```text
+<exowin3x_root>/
+  xml/Windows 3x.xml             <- Game catalog (auto-extracted from XOWin3xMetadata.zip)
+  eXo/eXoWin3x/
+    !win3x/<game_folder>/        <- Game metadata (auto-extracted on demand)
+      dosbox.conf
+      *.bat
+    <game>.zip                   <- Game data (each contains a full Windows 3.1 install)
+  Content/
+    XOWin3xMetadata.zip          <- Source for catalog XML
+    !Win3Xmetadata.zip           <- Source for game metadata
+```
+
+Win3x games run Windows 3.1 inside DOSBox. Each game zip includes a full Windows 3.1 installation (~243 files), but eisodos optimizes this by extracting a shared base once and hardlinking common files into each game's cache directory.
 
 ## Building and Installation
 
@@ -207,8 +227,8 @@ cargo install --path crates/eisodos
 
 Two-crate workspace:
 
-- **eisodos-core** - Library with game catalog parsing, DOSBox resolver, game runner, cache management, and configuration
-- **eisodos** - Binary with CLI (clap) and TUI (ratatui/crossterm)
+- **eisodos-core** - Library with game catalog parsing (eXoDOS + eXoWin3x), DOSBox resolver, game runner, cache management, and configuration
+- **eisodos** - Binary with CLI (clap) and TUI (ratatui/crossterm), supporting per-platform filtering
 
 ## Known Limitations
 
