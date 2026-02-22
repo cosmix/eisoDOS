@@ -7,7 +7,7 @@ use eisodos_core::EisodosConfig;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "eisodos", about = "DOS game runner", version)]
+#[command(name = "eisodos", about = "DOS game runner", version = env!("EISODOS_VERSION"))]
 struct Args {
     #[command(subcommand)]
     command: Option<cli::Command>,
