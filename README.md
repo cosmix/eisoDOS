@@ -223,6 +223,14 @@ sudo make install PREFIX=/usr/local   # System-wide install
 cargo install --path crates/eisodos
 ```
 
+## Releasing
+
+```bash
+scripts/release.sh 0.3.0    # accepts v0.3.0 too
+```
+
+This bumps the version in both `Cargo.toml` files, commits, creates an annotated git tag, and pushes everything. The binary's `--version` output is derived from the git tag at build time via `build.rs`, so it always stays in sync.
+
 ## Architecture
 
 Two-crate workspace:
