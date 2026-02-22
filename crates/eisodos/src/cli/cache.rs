@@ -21,14 +21,22 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
                 return Ok(());
             }
 
-            println!("{:<40} {:<60} {:>12}", "Game ID", "Path", "Size");
-            println!("{}", "-".repeat(112));
+            let index = config.load_index().ok();
+
+            println!("{:<50} {:<40} {:>12}", "Title", "Game ID", "Size");
+            println!("{}", "-".repeat(102));
 
             for game in &cached {
+                let title = index
+                    .as_ref()
+                    .and_then(|idx| idx.find_by_id(&game.game_id))
+                    .map(|g| g.title.as_str())
+                    .unwrap_or("(unknown)");
+
                 println!(
-                    "{:<40} {:<60} {:>12}",
+                    "{:<50} {:<40} {:>12}",
+                    truncate(title, 50),
                     truncate(&game.game_id, 40),
-                    truncate(&game.path.display().to_string(), 60),
                     format_bytes(game.size_bytes)
                 );
             }
@@ -40,10 +48,19 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
             println!("Total: {} game(s), {}", cached.len(), format_bytes(total));
         }
         CacheCommand::Remove { game } => {
+            let title = config
+                .load_index()
+                .ok()
+                .and_then(|idx| idx.find_by_id(&game).map(|g| g.title.clone()));
+
             cache_manager
                 .remove(&game)
                 .context("Failed to remove game from cache")?;
-            println!("Removed '{}' from cache", game);
+
+            match title {
+                Some(t) => println!("Removed '{}' ({}) from cache", t, game),
+                None => println!("Removed '{}' from cache", game),
+            }
         }
         CacheCommand::Clear => {
             print!("Are you sure you want to clear the entire cache? [y/N]: ");
