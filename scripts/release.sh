@@ -43,8 +43,11 @@ for toml in "$REPO_ROOT"/crates/*/Cargo.toml; do
     echo "Bumped $(realpath --relative-to="$REPO_ROOT" "$toml") → $VERSION"
 done
 
+# Update Cargo.lock to match
+cargo generate-lockfile --quiet --manifest-path "$REPO_ROOT/Cargo.toml"
+
 # Commit, tag, push
-git add "$REPO_ROOT"/crates/*/Cargo.toml
+git add "$REPO_ROOT"/crates/*/Cargo.toml "$REPO_ROOT"/Cargo.lock
 git commit -m "release: $TAG"
 git tag -a "$TAG" -m "$TAG"
 git push --follow-tags
