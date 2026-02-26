@@ -53,32 +53,40 @@ impl GameIndex {
             true
         };
 
-        if should_rebuild {
-            tracing::info!("Building index from XML: {}", source_xml.display());
-            let games = parse_launchbox_xml(source_xml)?;
-            let index = Self::build_index(games);
-
-            if let Some(parent) = cache_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
-                .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
-            fs::write(cache_path, encoded)?;
-
-            tracing::info!("Index cached to: {}", cache_path.display());
-            Ok(index)
-        } else {
+        if !should_rebuild {
             tracing::info!("Loading index from cache: {}", cache_path.display());
             let bytes = fs::read(cache_path)?;
-            let (mut index, _): (GameIndex, _) =
-                bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
-                    .map_err(|e| EisodosError::Index(format!("Failed to decode index: {}", e)))?;
-            let (id_index, title_index) = Self::build_maps(&index.games);
-            index.id_index = id_index;
-            index.title_index = title_index;
-            Ok(index)
+            match bincode::serde::decode_from_slice::<GameIndex, _>(
+                &bytes,
+                bincode::config::standard(),
+            ) {
+                Ok((mut index, _)) => {
+                    let (id_index, title_index) = Self::build_maps(&index.games);
+                    index.id_index = id_index;
+                    index.title_index = title_index;
+                    return Ok(index);
+                }
+                Err(e) => {
+                    tracing::warn!("Cache corrupt, rebuilding from XML: {}", e);
+                }
+            }
         }
+
+        // Rebuild from source (cache was stale, missing, or corrupt)
+        tracing::info!("Building index from XML: {}", source_xml.display());
+        let games = parse_launchbox_xml(source_xml)?;
+        let index = Self::build_index(games);
+
+        if let Some(parent) = cache_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
+            .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
+        fs::write(cache_path, encoded)?;
+
+        tracing::info!("Index cached to: {}", cache_path.display());
+        Ok(index)
     }
 
     pub fn search(&self, query: &str) -> Vec<SearchResult<'_>> {
@@ -160,42 +168,50 @@ impl GameIndex {
             true
         };
 
-        if should_rebuild {
-            tracing::info!(
-                "Building multi-source index from {} XML files",
-                sources.len()
-            );
-            let mut all_games = Vec::new();
-            for (xml_path, _) in sources {
-                let games = parse_launchbox_xml(xml_path)?;
-                tracing::info!("Loaded {} games from {}", games.len(), xml_path.display());
-                all_games.extend(games);
-            }
-            let index = Self::build_index(all_games);
-
-            if let Some(parent) = cache_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
-                .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
-            fs::write(cache_path, encoded)?;
-
-            tracing::info!("Multi-source index cached to: {}", cache_path.display());
-            Ok(index)
-        } else {
+        if !should_rebuild {
             tracing::info!(
                 "Loading multi-source index from cache: {}",
                 cache_path.display()
             );
             let bytes = fs::read(cache_path)?;
-            let (mut index, _): (GameIndex, _) =
-                bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
-                    .map_err(|e| EisodosError::Index(format!("Failed to decode index: {}", e)))?;
-            let (id_index, title_index) = Self::build_maps(&index.games);
-            index.id_index = id_index;
-            index.title_index = title_index;
-            Ok(index)
+            match bincode::serde::decode_from_slice::<GameIndex, _>(
+                &bytes,
+                bincode::config::standard(),
+            ) {
+                Ok((mut index, _)) => {
+                    let (id_index, title_index) = Self::build_maps(&index.games);
+                    index.id_index = id_index;
+                    index.title_index = title_index;
+                    return Ok(index);
+                }
+                Err(e) => {
+                    tracing::warn!("Cache corrupt, rebuilding from XML: {}", e);
+                }
+            }
         }
+
+        // Rebuild from source (cache was stale, missing, or corrupt)
+        tracing::info!(
+            "Building multi-source index from {} XML files",
+            sources.len()
+        );
+        let mut all_games = Vec::new();
+        for (xml_path, _) in sources {
+            let games = parse_launchbox_xml(xml_path)?;
+            tracing::info!("Loaded {} games from {}", games.len(), xml_path.display());
+            all_games.extend(games);
+        }
+        let index = Self::build_index(all_games);
+
+        if let Some(parent) = cache_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let encoded = bincode::serde::encode_to_vec(&index, bincode::config::standard())
+            .map_err(|e| EisodosError::Index(format!("Failed to encode index: {}", e)))?;
+        fs::write(cache_path, encoded)?;
+
+        tracing::info!("Multi-source index cached to: {}", cache_path.display());
+        Ok(index)
     }
 
     pub fn find_best_match(&self, query: &str) -> Option<&Game> {
@@ -612,5 +628,35 @@ mod tests {
         // Should rebuild and have 3 games now
         let index2 = GameIndex::load_or_build_multi(&sources, &cache_path).unwrap();
         assert_eq!(index2.games().len(), 3);
+    }
+
+    #[test]
+    fn test_load_or_build_recovers_from_corrupt_cache() {
+        let temp_dir = TempDir::new().unwrap();
+        let xml_file = create_test_xml();
+        let cache_path = temp_dir.path().join("index.bin");
+
+        // Step 1: build the index — this creates a valid cache on disk
+        let index1 = GameIndex::load_or_build(xml_file.path(), &cache_path).unwrap();
+        assert_eq!(index1.games().len(), 2);
+        assert!(cache_path.exists());
+
+        // Step 2: corrupt the cache by overwriting it with garbage bytes
+        fs::write(&cache_path, b"this is not valid bincode garbage!!!").unwrap();
+
+        // Step 3: load_or_build must succeed by falling back to the source XML
+        let index2 = GameIndex::load_or_build(xml_file.path(), &cache_path).unwrap();
+
+        // Step 4: the rebuilt index must contain the correct games
+        assert_eq!(index2.games().len(), 2);
+        assert!(index2.find_by_id("doom-1").is_some());
+        assert_eq!(index2.find_by_id("doom-1").unwrap().title, "DOOM");
+        assert!(index2.find_by_id("wolf3d-1").is_some());
+
+        // Step 5: the cache must have been refreshed with a valid encoding
+        let bytes = fs::read(&cache_path).unwrap();
+        let decode_result =
+            bincode::serde::decode_from_slice::<GameIndex, _>(&bytes, bincode::config::standard());
+        assert!(decode_result.is_ok(), "Cache should be valid after rebuild");
     }
 }
