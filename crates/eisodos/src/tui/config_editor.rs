@@ -503,3 +503,54 @@ fn char_byte_index(s: &str, char_idx: usize) -> usize {
         .map(|(i, _)| i)
         .unwrap_or(s.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::super::app::ConfigEditorState;
+    use super::adjust_scroll;
+
+    fn make_editor(focused: usize, scroll_offset: usize, max_visible: usize) -> ConfigEditorState {
+        ConfigEditorState {
+            game_title: String::new(),
+            game_id: String::new(),
+            dosbox_variant: String::new(),
+            cached_dir: PathBuf::new(),
+            fields: Vec::new(),
+            focused,
+            cursor_pos: 0,
+            scroll_offset,
+            picker_active: false,
+            picker_index: 0,
+            max_visible,
+        }
+    }
+
+    #[test]
+    fn test_adjust_scroll_downward() {
+        // focused (7) is below the visible window [0, 3), so scroll_offset
+        // must advance to 7 - 3 + 1 = 5.
+        let mut editor = make_editor(7, 0, 3);
+        adjust_scroll(&mut editor);
+        assert_eq!(editor.scroll_offset, 5);
+    }
+
+    #[test]
+    fn test_adjust_scroll_upward() {
+        // focused (1) is above the visible window [4, 7), so scroll_offset
+        // must retreat to match focused: 1.
+        let mut editor = make_editor(1, 4, 3);
+        adjust_scroll(&mut editor);
+        assert_eq!(editor.scroll_offset, 1);
+    }
+
+    #[test]
+    fn test_adjust_scroll_within_window() {
+        // focused (3) is inside the visible window [2, 7), so scroll_offset
+        // must remain unchanged at 2.
+        let mut editor = make_editor(3, 2, 5);
+        adjust_scroll(&mut editor);
+        assert_eq!(editor.scroll_offset, 2);
+    }
+}

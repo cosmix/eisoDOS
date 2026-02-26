@@ -1193,7 +1193,150 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_command_line;
+    use super::*;
+    use eisodos_core::catalog::Game;
+    use eisodos_core::Platform;
+    use nucleo_matcher::{Config, Matcher};
+    use ratatui::widgets::{ListState, ScrollbarState};
+    use std::collections::{HashMap, HashSet};
+
+    fn make_game(id: &str, title: &str) -> Game {
+        Game {
+            id: id.to_string(),
+            title: title.to_string(),
+            platform: Platform::Dos,
+            completed: false,
+            release_date: None,
+            developer: None,
+            publisher: None,
+            genre: None,
+            root_folder: None,
+            application_path: None,
+            notes: None,
+            sort_title: None,
+            max_players: None,
+            rating: None,
+        }
+    }
+
+    fn make_app(games: Vec<Game>, cached_ids: HashSet<String>, show_cached_only: bool) -> App {
+        App {
+            games,
+            filtered: Vec::new(),
+            selected: 0,
+            search_query: String::new(),
+            cached_set: cached_ids,
+            cache_sizes: HashMap::new(),
+            cache_total_size: 0,
+            config: EisodosConfig::default(),
+            dosbox: None,
+            games_root_available: false,
+            should_quit: false,
+            needs_redraw: false,
+            message: None,
+            sort_order: SortOrder::TitleAsc,
+            show_cached_only,
+            platform_filter: None,
+            list_state: ListState::default(),
+            scroll_state: ScrollbarState::default(),
+            screen: Screen::Main,
+            settings_form: None,
+            config_editor: None,
+            matcher: Matcher::new(Config::DEFAULT),
+        }
+    }
+
+    #[test]
+    fn test_cached_only_filter_reflects_cache_mutations() {
+        let game_a = make_game("id-alpha", "Alpha Game");
+        let game_b = make_game("id-beta", "Beta Game");
+        let game_c = make_game("id-gamma", "Gamma Game");
+
+        // Only alpha and gamma are cached initially.
+        let mut cached: HashSet<String> = ["id-alpha", "id-gamma"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let mut app = make_app(
+            vec![game_a.clone(), game_b.clone(), game_c.clone()],
+            cached.clone(),
+            true,
+        );
+
+        // Initial filter: only cached games should appear.
+        app.filter_games();
+
+        let filtered_ids: Vec<&str> = app
+            .filtered
+            .iter()
+            .map(|(idx, _)| app.games[*idx].id.as_str())
+            .collect();
+
+        assert!(
+            filtered_ids.contains(&"id-alpha"),
+            "alpha should be in filtered (it is cached)"
+        );
+        assert!(
+            filtered_ids.contains(&"id-gamma"),
+            "gamma should be in filtered (it is cached)"
+        );
+        assert!(
+            !filtered_ids.contains(&"id-beta"),
+            "beta must not appear (not cached)"
+        );
+        assert_eq!(app.filtered.len(), 2, "exactly 2 cached games expected");
+
+        // Simulate cache deletion: remove alpha from the cache set.
+        cached.remove("id-alpha");
+        app.cached_set = cached.clone();
+        app.filter_games();
+
+        let filtered_ids: Vec<&str> = app
+            .filtered
+            .iter()
+            .map(|(idx, _)| app.games[*idx].id.as_str())
+            .collect();
+
+        assert!(
+            !filtered_ids.contains(&"id-alpha"),
+            "alpha must no longer appear after cache deletion"
+        );
+        assert!(
+            filtered_ids.contains(&"id-gamma"),
+            "gamma should still appear (still cached)"
+        );
+        assert_eq!(
+            app.filtered.len(),
+            1,
+            "only 1 game should remain after deletion"
+        );
+
+        // Simulate cache addition: beta is now cached.
+        cached.insert("id-beta".to_string());
+        app.cached_set = cached.clone();
+        app.filter_games();
+
+        let filtered_ids: Vec<&str> = app
+            .filtered
+            .iter()
+            .map(|(idx, _)| app.games[*idx].id.as_str())
+            .collect();
+
+        assert!(
+            filtered_ids.contains(&"id-beta"),
+            "beta should now appear after being added to the cache"
+        );
+        assert!(
+            filtered_ids.contains(&"id-gamma"),
+            "gamma should still appear"
+        );
+        assert!(
+            !filtered_ids.contains(&"id-alpha"),
+            "alpha should still be absent"
+        );
+        assert_eq!(app.filtered.len(), 2, "two games cached after addition");
+    }
 
     #[test]
     fn test_parse_command_line_with_args() {
