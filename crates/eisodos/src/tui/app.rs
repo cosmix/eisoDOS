@@ -130,6 +130,10 @@ pub(super) struct ConfigEditorState {
     pub scroll_offset: usize,
     pub picker_active: bool,
     pub picker_index: usize,
+    /// Number of fields visible at once; updated each render frame from the
+    /// actual terminal area height so that `adjust_scroll` can enforce the
+    /// downward scroll boundary without access to render geometry.
+    pub max_visible: usize,
 }
 
 pub(super) struct ConfigField {
@@ -793,6 +797,7 @@ impl App {
         self.cached_set = cache_manager.list_cached_ids()?;
         if self.show_cached_only {
             self.load_cache_sizes();
+            self.filter_games();
         }
         Ok(())
     }
@@ -1054,6 +1059,7 @@ impl App {
             scroll_offset: 0,
             picker_active: false,
             picker_index: 0,
+            max_visible: 5,
         });
         self.screen = Screen::ConfigEditor;
         Ok(())

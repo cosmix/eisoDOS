@@ -232,8 +232,13 @@ fn handle_picker(app: &mut App, key: KeyEvent) -> Result<bool> {
 }
 
 fn adjust_scroll(editor: &mut ConfigEditorState) {
+    // Upward correction: focused scrolled above the visible window.
     if editor.focused < editor.scroll_offset {
         editor.scroll_offset = editor.focused;
+    }
+    // Downward correction: focused scrolled below the visible window.
+    if editor.focused >= editor.scroll_offset + editor.max_visible {
+        editor.scroll_offset = editor.focused - editor.max_visible + 1;
     }
 }
 
@@ -256,7 +261,7 @@ pub fn draw_config_editor(f: &mut Frame, app: &mut App) {
     };
 
     render_title(f, editor, chunks[1]);
-    render_form(f, editor, chunks[2]);
+    render_form(f, app, chunks[2]);
     render_help_bar(f, chunks[3]);
 }
 
@@ -279,9 +284,21 @@ fn render_title(f: &mut Frame, editor: &ConfigEditorState, area: Rect) {
     f.render_widget(title, area);
 }
 
-fn render_form(f: &mut Frame, editor: &ConfigEditorState, area: Rect) {
+fn render_form(f: &mut Frame, app: &mut App, area: Rect) {
     let field_height = 3u16;
     let max_visible = (area.height / 4) as usize;
+
+    // Store max_visible on the editor so that adjust_scroll (called from the
+    // input handler, without access to render geometry) can enforce both the
+    // upward and downward scroll boundaries.
+    if let Some(editor) = app.config_editor.as_mut() {
+        editor.max_visible = max_visible;
+    }
+
+    let editor = match app.config_editor.as_ref() {
+        Some(e) => e,
+        None => return,
+    };
 
     let visible_start = editor.scroll_offset;
     let visible_end = (visible_start + max_visible).min(editor.fields.len());
