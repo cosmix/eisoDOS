@@ -399,14 +399,16 @@ fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String
         cleaned = cleaned.trim_start_matches("../").trim_start_matches("..\\");
     }
 
-    // Reject interior path traversal
+    // Neutralize interior path traversal by replacing the dangerous token with
+    // the safe cached_dir path. Returning the original token would allow the
+    // malicious path to survive into the rewritten conf and be executed by DOSBox.
     let check_path = std::path::Path::new(cleaned);
     if check_path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        tracing::warn!("Rejecting path with interior traversal: {}", token);
-        return token.to_string();
+        tracing::warn!("Neutralizing path with interior traversal: {}", token);
+        return path_to_dosbox_string(cached_dir);
     }
 
     let result_path = if cleaned.is_empty() || cleaned == "." {
@@ -631,13 +633,18 @@ cd kyracd
         let game_dir = Path::new("/game/dir");
         let cached_dir = Path::new("/cached/dir");
 
-        // A path with interior ../ should be returned unchanged
+        // A path with interior ../ must be neutralized: the dangerous token is
+        // replaced with cached_dir so it never reaches /etc/passwd in DOSBox.
         let input = r#"MOUNT C ".\foo/../../../etc/passwd""#;
         let output = rewrite_line(input, game_dir, cached_dir);
-        // The interior traversal path should be returned as-is (not rewritten)
         assert!(
-            output.contains("foo/../../../etc/passwd") || !output.contains("/etc/passwd"),
-            "Interior traversal should not resolve to /etc/passwd: {}",
+            !output.contains("/etc/passwd"),
+            "Interior traversal must not resolve to /etc/passwd: {}",
+            output
+        );
+        assert!(
+            output.contains(path_to_dosbox_string(cached_dir).as_str()),
+            "Interior traversal token must be replaced with cached_dir: {}",
             output
         );
     }
