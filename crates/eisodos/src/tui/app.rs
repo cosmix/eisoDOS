@@ -250,6 +250,27 @@ impl ConfigEditorState {
                 ConfigFieldType::Picker(vec!["true", "false"]),
             ),
             (
+                "dos",
+                "xms",
+                "XMS (Extended)",
+                "Memory",
+                ConfigFieldType::Picker(vec!["true", "false"]),
+            ),
+            (
+                "dos",
+                "ems",
+                "EMS (Expanded)",
+                "Memory",
+                ConfigFieldType::Picker(vec!["true", "false"]),
+            ),
+            (
+                "dos",
+                "umb",
+                "UMB (Upper)",
+                "Memory",
+                ConfigFieldType::Picker(vec!["true", "false"]),
+            ),
+            (
                 "sblaster",
                 "sbtype",
                 "Sound Blaster",
@@ -1099,7 +1120,7 @@ impl App {
         let overrides_path = dosbox_overrides::overrides_path(&editor_state.cached_dir);
 
         if !overrides_path.exists() {
-            let template = "# User overrides\n\n[dosbox]\n\n[cpu]\n\n[render]\n\n[sdl]\n\n[sblaster]\n\n[gus]\n\n";
+            let template = "# User overrides\n\n[dosbox]\n\n[cpu]\n\n[render]\n\n[sdl]\n\n[dos]\n\n[sblaster]\n\n[gus]\n\n";
             std::fs::write(&overrides_path, template)
                 .context("Failed to create overrides template")?;
         }

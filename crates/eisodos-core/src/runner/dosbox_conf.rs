@@ -96,6 +96,7 @@ fn rewrite_paths(
     let mut sdl_has_output = false;
     let force_output_auto = cfg!(target_os = "windows");
     let mut saw_sdl = false;
+    let mut in_dos = false;
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -124,6 +125,7 @@ fn rewrite_paths(
             in_autoexec = trimmed.eq_ignore_ascii_case("[autoexec]");
             in_midi = trimmed.eq_ignore_ascii_case("[midi]");
             in_sdl = trimmed.eq_ignore_ascii_case("[sdl]");
+            in_dos = trimmed.eq_ignore_ascii_case("[dos]");
             if in_midi {
                 midi_has_mt32_romdir = false;
             }
@@ -181,6 +183,25 @@ fn rewrite_paths(
                     "using_gl_scaling=true".to_string()
                 } else if force_output_auto && k.eq_ignore_ascii_case("output") {
                     "output=auto".to_string()
+                } else {
+                    rewritten
+                }
+            } else {
+                rewritten
+            }
+        } else {
+            rewritten
+        };
+
+        // DOSBox-X disables VCPI (needed by DOS extenders like DOS/4GW) when XMS
+        // is off: "EMS changed to board mode and VCPI disabled, because XMS is not
+        // enabled."  Many eXoDOS configs ship xms=false because DOSBox-ECE provides
+        // VCPI regardless. Force xms=true so protected-mode games work everywhere.
+        let rewritten = if in_dos {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("xms") && v.trim().eq_ignore_ascii_case("false") {
+                    tracing::info!("Overriding xms=false → xms=true (DOSBox-X VCPI compatibility)");
+                    format!("{}= true", k)
                 } else {
                     rewritten
                 }
@@ -1054,6 +1075,67 @@ exit
         assert!(
             output.to_lowercase().contains("/cd/cd.iso"),
             "Rewritten path should contain cd.iso: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_xms_false_overridden_to_true() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[dos]
+xms            = false
+ems            = true
+umb            = false
+
+[autoexec]
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        assert!(
+            output.contains("xms            = true"),
+            "xms=false should be overridden to true: {}",
+            output
+        );
+        // ems and umb should be untouched
+        assert!(output.contains("ems            = true"));
+        assert!(output.contains("umb            = false"));
+    }
+
+    #[test]
+    fn test_xms_true_left_alone() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[dos]
+xms = true
+ems = true
+
+[autoexec]
+c:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        assert!(output.contains("xms = true"));
+        let xms_count = output.matches("xms").count();
+        assert_eq!(xms_count, 1, "xms should appear exactly once");
+    }
+
+    #[test]
+    fn test_xms_override_preserves_key_format() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        // Test with different whitespace styles
+        let input = "[dos]\nXMS=false\n[autoexec]\nc:\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        assert!(
+            output.contains("XMS= true"),
+            "Should preserve original key casing: {}",
             output
         );
     }
