@@ -39,9 +39,9 @@ struct GameXml {
     #[serde(rename = "SortTitle")]
     sort_title: Option<String>,
     #[serde(rename = "MaxPlayers")]
-    max_players: Option<u8>,
+    max_players: Option<String>,
     #[serde(rename = "CommunityStarRating")]
-    rating: Option<f32>,
+    rating: Option<String>,
     #[serde(rename = "Completed")]
     completed: Option<bool>,
 }
@@ -91,8 +91,8 @@ impl TryFrom<GameXml> for Game {
                 .map(Platform::from_xml_str)
                 .unwrap_or(Platform::Dos),
             sort_title: xml.sort_title,
-            max_players: xml.max_players,
-            rating: xml.rating,
+            max_players: xml.max_players.and_then(|s| s.parse::<u8>().ok()),
+            rating: xml.rating.and_then(|s| s.parse::<f32>().ok()),
             completed: xml.completed.unwrap_or(false),
         })
     }
@@ -412,5 +412,38 @@ mod tests {
         let games = parse_launchbox_xml(file.path()).unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_parse_malformed_numeric_values() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>bad-rating</ID>
+    <Title>Bad Rating Game</Title>
+    <MaxPlayers>not-a-number</MaxPlayers>
+    <CommunityStarRating>not-a-number</CommunityStarRating>
+  </Game>
+  <Game>
+    <ID>good-001</ID>
+    <Title>Good Game</Title>
+    <MaxPlayers>2</MaxPlayers>
+    <CommunityStarRating>4.0</CommunityStarRating>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        // Both games should be parsed; malformed numerics fall back to None
+        assert_eq!(games.len(), 2);
+
+        assert_eq!(games[0].id, "bad-rating");
+        assert_eq!(games[0].max_players, None);
+        assert_eq!(games[0].rating, None);
+
+        assert_eq!(games[1].id, "good-001");
+        assert_eq!(games[1].max_players, Some(2));
+        assert_eq!(games[1].rating, Some(4.0));
     }
 }
