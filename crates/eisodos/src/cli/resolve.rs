@@ -50,10 +50,26 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
 
     if let Some(ref pref) = config.preferred_dosbox {
         println!("Preferred DOSBox: {}", pref);
-        if selected.is_none() {
+        let pref_lower = pref.to_lowercase();
+        let pref_matches = selected.as_ref().is_some_and(|s| match s.variant {
+            eisodos_core::resolver::DosboxVariant::DosboxX => {
+                pref_lower == "dosbox-x" || pref_lower == "dosboxx"
+            }
+            eisodos_core::resolver::DosboxVariant::Staging => {
+                pref_lower == "staging" || pref_lower == "dosbox-staging"
+            }
+            eisodos_core::resolver::DosboxVariant::Classic => {
+                pref_lower == "dosbox" || pref_lower == "classic"
+            }
+        });
+        if !pref_matches {
             println!(
-                "Warning: Preferred DOSBox '{}' not found, using default priority",
-                pref
+                "Warning: Preferred DOSBox '{}' not found, using {}",
+                pref,
+                selected
+                    .as_ref()
+                    .map(|s| s.variant.to_string())
+                    .unwrap_or_else(|| "default priority".to_string())
             );
         }
     } else if config.dosbox_path.is_none() {
