@@ -4,7 +4,7 @@ use std::process::Command;
 use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
 pub fn discover() -> Vec<ResolvedDosbox> {
-    if !std::path::Path::new("/usr/bin/snap").exists() {
+    if which::which("snap").is_err() {
         return Vec::new();
     }
 

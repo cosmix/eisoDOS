@@ -4,7 +4,7 @@ use std::process::Command;
 use super::{DosboxSource, DosboxVariant, ResolvedDosbox};
 
 pub fn discover() -> Vec<ResolvedDosbox> {
-    if !std::path::Path::new("/usr/bin/flatpak").exists() {
+    if which::which("flatpak").is_err() {
         return Vec::new();
     }
 
