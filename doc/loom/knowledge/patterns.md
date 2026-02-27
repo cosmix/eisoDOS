@@ -170,3 +170,16 @@ containing both DOS and Win3x games. All UI entry points (TUI, CLI) must use thi
 ### Platform-Aware Root Resolution
 Use `runner::resolved_root_for_platform()` or match on `game.platform` to get the correct
 games root (`resolved_games_root()` for DOS, `resolved_win3x_root()` for Win3x).
+
+## Nested Zip Extraction Pattern (Win9x)
+
+Win9x parent VHDs use a nested-zip pattern (utilWin9x.zip -> EXTWin9x.zip -> parent/*.vhd).
+`extract_inner_zip()` reads inner zip to memory, writes to tempdir, then extracts via `extract_vhd_parents_from_zip()`.
+Tempdir is RAII-cleaned on failure. All extractions use `enclosed_name()` for zip-slip protection.
+
+## Year-Based Game Data Resolution
+
+`resolve_zip_path()` implements a two-phase search:
+1. Check top-level: `{data_dir}/{stem}.zip` (fast path for DOS/Win3x)
+2. Fallback: search one level of subdirectories (year dirs like `1998/` for Win9x)
+Backwards-compatible - existing DOS/Win3x zips always hit the fast path.

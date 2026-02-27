@@ -384,3 +384,28 @@ Key files requiring modification:
 - runner/mod.rs: resolved_root_for_platform Win9x routing, prepare_game parent VHD flow
 - tui/app.rs: SETTINGS_FIELD_COUNT 5→6, Win9x source field, platform filter cycle
 - cli/mod.rs: PlatformFilter::Win9x variant
+
+## Win9x Integration (Final)
+
+Win9x support is fully integrated across all crates:
+
+### Platform Routing
+- `Platform::Win9x` enum variant with `from_xml_str("Windows 9x")` and `Display` -> "Windows 9x"
+- `CollectionSource::win9x()` centralizes all collection-specific paths (xml, metadata, game data)
+- `EisodosConfig.win9x_source_path` with `resolved_win9x_root()` resolver
+
+### Runner Pipeline
+- `resolved_root_for_platform` routes Win9x to `config.resolved_win9x_root()`
+- `prepare_game` calls `ensure_win9x_parents` (3-tier: cached -> pre-extracted -> nested zip)
+- `apply_win9x_parent_links` hardlinks parent VHDs into game cache (with copy fallback)
+- `extract_game_data_zip` searches year subdirectories for Win9x zips (backwards-compatible)
+- `dosbox_conf::rewrite_line` handles VHDMAKE command (alongside MOUNT/IMGMOUNT)
+
+### UI/CLI
+- TUI: SETTINGS_FIELD_COUNT=6, Win9x at index 2, platform filter cycle includes Win9x
+- CLI: PlatformFilter::Win9x variant with `--platform win9x` option
+
+### Key Constants (copy.rs)
+- `WIN9X_BASE_DIR` = "win9x-base" (cache directory)
+- `WIN9X_VHD_PARENT_SUBPATH` = "emulators/dosbox/x98/parent" (VHD parent images)
+- `WIN9X_VHD_RUNTIME_SUBPATH` = "emulators/dosbox/x98" (runtime child VHD)
