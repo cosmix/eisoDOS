@@ -133,3 +133,69 @@ impl fmt::Display for Game {
         write!(f, "{}", self.title)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_platform_display() {
+        assert_eq!(Platform::Dos.to_string(), "MS-DOS");
+        assert_eq!(Platform::Win3x.to_string(), "Windows 3x");
+        assert_eq!(Platform::Win9x.to_string(), "Windows 9x");
+    }
+
+    #[test]
+    fn test_platform_from_xml_str() {
+        assert_eq!(Platform::from_xml_str("Windows 3x"), Platform::Win3x);
+        assert_eq!(Platform::from_xml_str("Windows 9x"), Platform::Win9x);
+        assert_eq!(Platform::from_xml_str("MS-DOS"), Platform::Dos);
+        assert_eq!(Platform::from_xml_str("unknown"), Platform::Dos);
+    }
+
+    #[test]
+    fn test_collection_source_exodos() {
+        let src = CollectionSource::exodos();
+        assert_eq!(src.xml_filename, "xml/all/MS-DOS.xml");
+        assert_eq!(src.xml_zip_name, "Content/XODOSMetadata.zip");
+        assert_eq!(src.metadata_zip_name, "Content/!DOSmetadata.zip");
+        assert_eq!(src.game_data_prefix, "eXo/eXoDOS");
+        assert_eq!(src.data_extraction_subdir, "eXoDOS");
+    }
+
+    #[test]
+    fn test_collection_source_win3x() {
+        let src = CollectionSource::win3x();
+        assert_eq!(src.xml_filename, "xml/Windows 3x.xml");
+        assert_eq!(src.xml_zip_name, "Content/XOWin3xMetadata.zip");
+        assert_eq!(src.metadata_zip_name, "Content/!Win3Xmetadata.zip");
+        assert_eq!(src.game_data_prefix, "eXo/eXoWin3x");
+        assert_eq!(src.data_extraction_subdir, "eXoWin3x");
+    }
+
+    #[test]
+    fn test_collection_source_win9x() {
+        let src = CollectionSource::win9x();
+        assert_eq!(src.xml_filename, "xml/all/1994-1996.9x");
+        assert_eq!(src.xml_zip_name, "Content/XOWin9xMetadata.zip");
+        assert_eq!(src.metadata_zip_name, "Content/!Win9Xmetadata.zip");
+        assert_eq!(src.game_data_prefix, "eXo/eXoWin9x");
+        assert_eq!(src.data_extraction_subdir, "eXoWin9x");
+    }
+
+    #[test]
+    fn test_platform_collection_source_routing() {
+        assert_eq!(
+            Platform::Dos.collection_source().game_data_prefix,
+            "eXo/eXoDOS"
+        );
+        assert_eq!(
+            Platform::Win3x.collection_source().game_data_prefix,
+            "eXo/eXoWin3x"
+        );
+        assert_eq!(
+            Platform::Win9x.collection_source().game_data_prefix,
+            "eXo/eXoWin9x"
+        );
+    }
+}
