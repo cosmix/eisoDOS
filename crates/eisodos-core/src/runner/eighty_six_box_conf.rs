@@ -160,6 +160,14 @@ fn rewrite_value(value: &str, _cached_dir: &Path) -> String {
     // Normalise backslashes first
     let normalised = value.replace('\\', "/");
 
+    // Reject absolute paths — they would escape the cached directory
+    if normalised.starts_with('/')
+        || (normalised.len() > 1 && normalised.as_bytes().get(1) == Some(&b':'))
+    {
+        tracing::warn!("Rejecting absolute path in 86Box config: {}", value);
+        return String::new();
+    }
+
     // Strip all leading "../" components
     let mut stripped = normalised.as_str();
     while stripped.starts_with("../") {
@@ -168,6 +176,16 @@ fn rewrite_value(value: &str, _cached_dir: &Path) -> String {
     // Also handle the single bare ".." case (shouldn't appear, but guard anyway)
     if stripped == ".." {
         stripped = "";
+    }
+
+    // Reject interior path traversal (e.g. "eXoWin9x/../../etc/passwd")
+    let check_path = Path::new(stripped);
+    if check_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        tracing::warn!("Neutralizing 86Box path with interior traversal: {}", value);
+        return String::new();
     }
 
     // After stripping, check whether the result is a bare filename that matches
@@ -283,6 +301,30 @@ mod tests {
         // A value with no leading ../ and not a known VHD name should pass through
         let result = rewrite_value("somepath/to/file.img", cached_dir);
         assert_eq!(result, "somepath/to/file.img");
+    }
+
+    #[test]
+    fn test_rewrite_rejects_interior_traversal() {
+        let cached_dir = Path::new("/cache");
+        // Interior traversal should be neutralized (empty string)
+        let result = rewrite_value("eXoWin9x/../../etc/passwd", cached_dir);
+        assert_eq!(result, "", "Interior traversal should be neutralized");
+    }
+
+    #[test]
+    fn test_rewrite_rejects_absolute_path() {
+        let cached_dir = Path::new("/cache");
+        // Absolute Unix path
+        let result = rewrite_value("/etc/shadow", cached_dir);
+        assert_eq!(result, "", "Absolute path should be rejected");
+    }
+
+    #[test]
+    fn test_rewrite_rejects_windows_absolute_path() {
+        let cached_dir = Path::new("/cache");
+        // Windows-style absolute path
+        let result = rewrite_value("C:\\Windows\\System32\\config", cached_dir);
+        assert_eq!(result, "", "Windows absolute path should be rejected");
     }
 
     // ── is_path_key tests ───────────────────────────────────────────────────

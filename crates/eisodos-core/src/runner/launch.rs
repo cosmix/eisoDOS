@@ -13,16 +13,19 @@ pub fn launch(
 
     tracing::debug!("Launching: {:?}", cmd);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| EisodosError::Runner(format!("Failed to spawn DOSBox process: {}", e)))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        EisodosError::Runner(format!("Failed to spawn {} process: {}", dosbox.variant, e))
+    })?;
 
-    let status = child
-        .wait()
-        .map_err(|e| EisodosError::Runner(format!("Failed to wait for DOSBox process: {}", e)))?;
+    let status = child.wait().map_err(|e| {
+        EisodosError::Runner(format!(
+            "Failed to wait for {} process: {}",
+            dosbox.variant, e
+        ))
+    })?;
 
     if !status.success() {
-        tracing::warn!("DOSBox exited with status: {:?}", status.code());
+        tracing::warn!("{} exited with status: {:?}", dosbox.variant, status.code());
     }
 
     Ok(status)
