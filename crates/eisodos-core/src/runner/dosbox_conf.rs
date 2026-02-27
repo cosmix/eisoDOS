@@ -285,7 +285,7 @@ fn rewrite_mt32_line(line: &str, rom_dir: &Path) -> String {
 fn rewrite_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
     let upper = line.to_uppercase();
 
-    if upper.contains("MOUNT") || upper.contains("IMGMOUNT") {
+    if upper.contains("MOUNT") || upper.contains("IMGMOUNT") || upper.contains("VHDMAKE") {
         let mut result = String::new();
         let mut in_quote = false;
         let mut current_token = String::new();
@@ -1143,6 +1143,75 @@ c:
         assert!(
             output.contains("XMS= true"),
             "Should preserve original key casing: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_vhdmake_path_rewriting() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input =
+            r#"VHDMAKE ".\emulators\dosbox\x98\install.vhd" ".\emulators\dosbox\x98\child.vhd" /q"#;
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(
+            output.contains(&format!(
+                r#""{}""#,
+                path_to_dosbox_string(&cached_dir.join("emulators/dosbox/x98/install.vhd"))
+            )),
+            "VHDMAKE install.vhd path should be rewritten: {}",
+            output
+        );
+        assert!(
+            output.contains(&format!(
+                r#""{}""#,
+                path_to_dosbox_string(&cached_dir.join("emulators/dosbox/x98/child.vhd"))
+            )),
+            "VHDMAKE child.vhd path should be rewritten: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_win9x_autoexec_section_rewriting() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"[sdl]
+fullscreen=false
+
+[autoexec]
+@echo off
+VHDMAKE ".\emulators\dosbox\x98\install.vhd" ".\emulators\dosbox\x98\child.vhd" /q
+IMGMOUNT C ".\emulators\dosbox\x98\child.vhd" -size 512,63,16,520 -fs none
+IMGMOUNT D ".\cd\cd.iso" -t iso
+BOOT C:
+"#;
+
+        let output = rewrite_paths(input, game_dir, cached_dir, None);
+
+        // VHDMAKE paths should be rewritten
+        assert!(
+            output.contains("/cached/dir/emulators/dosbox/x98/install.vhd"),
+            "VHDMAKE install path should be rewritten: {}",
+            output
+        );
+        assert!(
+            output.contains("/cached/dir/emulators/dosbox/x98/child.vhd"),
+            "VHDMAKE child path should be rewritten: {}",
+            output
+        );
+        // IMGMOUNT paths should also be rewritten
+        assert!(
+            output.contains("/cached/dir/emulators/dosbox/x98/child.vhd"),
+            "IMGMOUNT path should be rewritten: {}",
+            output
+        );
+        assert!(
+            output.contains("/cached/dir/cd/cd.iso"),
+            "IMGMOUNT iso path should be rewritten: {}",
             output
         );
     }

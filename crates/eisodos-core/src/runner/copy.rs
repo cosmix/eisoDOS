@@ -9,6 +9,14 @@ use crate::catalog::Game;
 use crate::{EisodosConfig, EisodosError};
 
 const WIN31_BASE_DIR: &str = "win31-base";
+const WIN9X_BASE_DIR: &str = "win9x-base";
+
+/// The parent VHD directory path relative to the base/game directory.
+/// Win9x games use DOSBox-X with VHD parent images stored here.
+const WIN9X_VHD_PARENT_SUBPATH: &str = "emulators/dosbox/x98/parent";
+
+/// The runtime VHD directory path (child VHD created by vhdmake at launch).
+const WIN9X_VHD_RUNTIME_SUBPATH: &str = "emulators/dosbox/x98";
 
 pub fn copy_game(
     game: &Game,
@@ -44,6 +52,7 @@ pub fn copy_game(
     // Need to extract from source — games_root is required (platform-aware)
     let games_root = match game.platform {
         Platform::Win3x => config.resolved_win3x_root(),
+        Platform::Win9x => config.resolved_win9x_root(),
         _ => config.resolved_games_root(),
     }
     .ok_or_else(|| {
@@ -234,11 +243,11 @@ fn extract_game_data_zip(
     }
 
     // Check if game data already extracted
-    let extract_dest = dest.join(data_extraction_subdir);
-    if extract_dest.exists() {
-        if let Ok(mut entries) = fs::read_dir(&extract_dest) {
+    let base_extract_dest = dest.join(data_extraction_subdir);
+    if base_extract_dest.exists() {
+        if let Ok(mut entries) = fs::read_dir(&base_extract_dest) {
             if entries.next().is_some() {
-                tracing::debug!("Game data already extracted at {:?}", extract_dest);
+                tracing::debug!("Game data already extracted at {:?}", base_extract_dest);
                 return Ok(());
             }
         }
@@ -247,30 +256,75 @@ fn extract_game_data_zip(
     // The game data zip lives at {game_data_prefix}/{bat_stem}.zip
     // Its contents get extracted under {dest}/{data_extraction_subdir}/
     // so that dosbox.conf paths resolve correctly.
-    let zip_path = bat_stem.map(|stem| exodos_dir.join(format!("{}.zip", stem)));
+    //
+    // Win9x zips may be organized in year subdirectories:
+    // {game_data_prefix}/1998/{bat_stem}.zip
+    // When found in a subdirectory, extract into {dest}/{data_extraction_subdir}/{year}/
+    let zip_info = bat_stem.map(|stem| resolve_zip_path(&exodos_dir, stem));
 
-    let zip_path = match zip_path {
-        Some(p) if p.exists() => p,
-        _ => {
-            if let Some(stem) = bat_stem {
-                return Err(EisodosError::Runner(format!(
-                    "Game data not found: {}.zip in {}. \
-                     The game archive may be missing from the collection.",
-                    stem,
-                    exodos_dir.display()
-                )));
-            }
-            return Ok(());
-        }
+    let (zip_path, subdir) = match zip_info {
+        Some(Ok(info)) => info,
+        Some(Err(e)) => return Err(e),
+        None => return Ok(()),
     };
 
     tracing::info!("Extracting game data from: {}", zip_path.display());
+
+    let extract_dest = match &subdir {
+        Some(year_dir) => dest.join(data_extraction_subdir).join(year_dir),
+        None => dest.join(data_extraction_subdir),
+    };
 
     fs::create_dir_all(&extract_dest).map_err(EisodosError::Io)?;
 
     extract_zips_single(&zip_path, &extract_dest, on_progress)?;
 
     Ok(())
+}
+
+/// Resolves the zip path for a bat stem, searching top-level first then one level of subdirectories.
+///
+/// Returns `(zip_path, Option<subdir_name>)` where `subdir_name` is `Some` if found in a subdir.
+fn resolve_zip_path(
+    exodos_dir: &Path,
+    stem: &str,
+) -> Result<(PathBuf, Option<String>), EisodosError> {
+    let top_level = exodos_dir.join(format!("{}.zip", stem));
+    if top_level.exists() {
+        return Ok((top_level, None));
+    }
+
+    // Search one level of subdirectories (e.g. year directories like 1998/)
+    let read_result = fs::read_dir(exodos_dir);
+    if let Ok(entries) = read_result {
+        for entry in entries.filter_map(Result::ok) {
+            let entry_path = entry.path();
+            if !entry_path.is_dir() {
+                continue;
+            }
+            let candidate = entry_path.join(format!("{}.zip", stem));
+            if candidate.exists() {
+                let dir_name = entry_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| {
+                        EisodosError::Runner(format!(
+                            "Invalid subdirectory name under {}",
+                            exodos_dir.display()
+                        ))
+                    })?;
+                return Ok((candidate, Some(dir_name)));
+            }
+        }
+    }
+
+    Err(EisodosError::Runner(format!(
+        "Game data not found: {}.zip in {}. \
+         The game archive may be missing from the collection.",
+        stem,
+        exodos_dir.display()
+    )))
 }
 
 fn extract_zips_single(
@@ -546,9 +600,247 @@ pub fn apply_win31_hardlinks(game_dir: &Path, base_dir: &Path) -> Result<usize, 
     Ok(count)
 }
 
+/// Ensures the Win9x VHD parent images are available in the cache directory.
+///
+/// Win9x games use DOSBox-X with VHD disk images. The "parent" VHDs are shared
+/// base images that individual game VHDs are differenced against. This function
+/// locates and caches those parent VHDs from the collection source.
+///
+/// The function checks three locations in order:
+/// 1. Already cached at `{cache_dir}/win9x-base/emulators/dosbox/x98/parent/`
+/// 2. Pre-extracted at `{games_root}/eXo/emulators/dosbox/x98/parent/`
+/// 3. Nested inside `{games_root}/eXo/util/utilWin9x.zip` → `EXTWin9x.zip`
+///
+/// Returns the path to `{cache_dir}/win9x-base/` on success.
+pub fn ensure_win9x_parents(cache_dir: &Path, games_root: &Path) -> Result<PathBuf, EisodosError> {
+    let base_dir = cache_dir.join(WIN9X_BASE_DIR);
+    let cached_parent_dir = base_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+
+    // 1. Already cached: check if parent dir exists and is non-empty
+    if cached_parent_dir.exists() {
+        if let Ok(mut entries) = fs::read_dir(&cached_parent_dir) {
+            if entries.next().is_some() {
+                tracing::debug!(
+                    "Win9x parent VHDs already cached at {:?}",
+                    cached_parent_dir
+                );
+                return Ok(base_dir);
+            }
+        }
+    }
+
+    // 2. Pre-extracted at source: check if VHDs exist directly in games_root
+    let source_parent_dir = games_root.join("eXo").join(WIN9X_VHD_PARENT_SUBPATH);
+    if source_parent_dir.exists() {
+        let has_vhd = WalkDir::new(&source_parent_dir)
+            .follow_links(false)
+            .max_depth(1)
+            .into_iter()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("vhd"))
+                    .unwrap_or(false)
+            });
+
+        if has_vhd {
+            tracing::info!(
+                "Copying Win9x parent VHDs from pre-extracted source: {}",
+                source_parent_dir.display()
+            );
+            fs::create_dir_all(&cached_parent_dir).map_err(EisodosError::Io)?;
+            copy_dir_recursive(&source_parent_dir, &cached_parent_dir)?;
+            return Ok(base_dir);
+        }
+    }
+
+    // 3. Nested zips: extract from utilWin9x.zip → EXTWin9x.zip
+    let util_zip_path = games_root.join("eXo").join("util").join("utilWin9x.zip");
+    if !util_zip_path.exists() {
+        return Err(EisodosError::Runner(format!(
+            "Win9x parent VHD source not found. \
+             Expected pre-extracted VHDs at {} or utility zip at {}",
+            source_parent_dir.display(),
+            util_zip_path.display()
+        )));
+    }
+
+    tracing::info!(
+        "Extracting Win9x parent VHDs from nested zip: {}",
+        util_zip_path.display()
+    );
+
+    // Find and extract the inner EXTWin9x.zip from the outer utilWin9x.zip
+    let inner_zip_data = extract_inner_zip(&util_zip_path, "EXTWin9x.zip")?;
+
+    // Write the inner zip data to a temp file so we can open it as a ZipArchive
+    let temp_dir = tempfile::tempdir().map_err(EisodosError::Io)?;
+    let inner_zip_path = temp_dir.path().join("EXTWin9x.zip");
+    fs::write(&inner_zip_path, &inner_zip_data).map_err(EisodosError::Io)?;
+
+    // Extract only the emulators/dosbox/x98/parent/ files from the inner zip
+    extract_vhd_parents_from_zip(&inner_zip_path, &base_dir)?;
+
+    tracing::info!("Win9x parent VHDs cached at: {}", base_dir.display());
+    Ok(base_dir)
+}
+
+/// Finds and reads the contents of an inner zip file (matched case-insensitively by name suffix)
+/// from within an outer zip file.
+fn extract_inner_zip(outer_zip_path: &Path, inner_zip_name: &str) -> Result<Vec<u8>, EisodosError> {
+    let file = fs::File::open(outer_zip_path).map_err(EisodosError::Io)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| EisodosError::Runner(format!("Failed to open utility zip: {}", e)))?;
+
+    let inner_name_lower = inner_zip_name.to_ascii_lowercase();
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| {
+            EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
+        })?;
+
+        let entry_name = entry.name().to_string();
+        if !entry_name.to_ascii_lowercase().ends_with(&inner_name_lower) {
+            continue;
+        }
+
+        // Read the inner zip bytes
+        let mut data = Vec::with_capacity(entry.size() as usize);
+        io::copy(&mut entry, &mut data).map_err(EisodosError::Io)?;
+        return Ok(data);
+    }
+
+    Err(EisodosError::Runner(format!(
+        "Could not find {} inside {}",
+        inner_zip_name,
+        outer_zip_path.display()
+    )))
+}
+
+/// Extracts VHD files from `emulators/dosbox/x98/parent/` within a zip archive
+/// into `{base_dir}/emulators/dosbox/x98/parent/`.
+fn extract_vhd_parents_from_zip(zip_path: &Path, base_dir: &Path) -> Result<(), EisodosError> {
+    let prefix = WIN9X_VHD_PARENT_SUBPATH;
+    let dest_parent_dir = base_dir.join(prefix);
+    fs::create_dir_all(&dest_parent_dir).map_err(EisodosError::Io)?;
+
+    let file = fs::File::open(zip_path).map_err(EisodosError::Io)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| EisodosError::Runner(format!("Failed to open inner zip: {}", e)))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| {
+            EisodosError::Runner(format!("Failed to access inner zip entry {}: {}", i, e))
+        })?;
+
+        let entry_name = entry.name().to_string();
+
+        // Only extract files under the VHD parent path (case-insensitive)
+        if !entry_name
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+        {
+            continue;
+        }
+
+        if entry.is_dir() {
+            continue;
+        }
+
+        // Use enclosed_name for zip-slip protection
+        let enclosed = match entry.enclosed_name() {
+            Some(p) => p,
+            None => continue,
+        };
+
+        // Build destination: base_dir / enclosed_name
+        let outpath = base_dir.join(&enclosed);
+
+        if let Some(parent) = outpath.parent() {
+            fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+        }
+
+        let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
+        io::copy(&mut entry, &mut outfile).map_err(EisodosError::Io)?;
+    }
+
+    Ok(())
+}
+
+/// Links Win9x parent VHD files from the shared cache into a game's working directory.
+///
+/// Win9x games require the parent VHD images to be present (either as hardlinks or
+/// copies) in the game-specific `emulators/dosbox/x98/parent/` directory. The runtime
+/// child VHD is created by vhdmake at launch time in `emulators/dosbox/x98/`.
+///
+/// On hardlink failure (e.g. cross-device), falls back to copying silently.
+/// Returns the number of files successfully linked.
+pub fn apply_win9x_parent_links(cached_dir: &Path, base_dir: &Path) -> Result<usize, EisodosError> {
+    let game_parent_dir = cached_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+    let game_runtime_dir = cached_dir.join(WIN9X_VHD_RUNTIME_SUBPATH);
+    let base_parent_dir = base_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+
+    // Create the parent directory (for hardlinked VHD parent images)
+    fs::create_dir_all(&game_parent_dir).map_err(EisodosError::Io)?;
+    // Create the runtime directory (for child VHD created by vhdmake at launch)
+    fs::create_dir_all(&game_runtime_dir).map_err(EisodosError::Io)?;
+
+    if !base_parent_dir.exists() {
+        return Ok(0);
+    }
+
+    let mut count = 0;
+
+    for entry in WalkDir::new(&base_parent_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        let relative = match entry.path().strip_prefix(&base_parent_dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+
+        let dest_file = game_parent_dir.join(relative);
+
+        if let Some(parent) = dest_file.parent() {
+            fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+        }
+
+        // Skip if destination already exists (idempotent)
+        if dest_file.exists() {
+            count += 1;
+            continue;
+        }
+
+        match fs::hard_link(entry.path(), &dest_file) {
+            Ok(()) => count += 1,
+            Err(e) => {
+                // Fall back silently on cross-device or permission errors
+                tracing::debug!("Hardlink failed, falling back to copy: {}", e);
+                match fs::copy(entry.path(), &dest_file) {
+                    Ok(_) => count += 1,
+                    Err(copy_err) => {
+                        tracing::warn!("Failed to copy VHD parent file: {}", copy_err);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use tempfile::TempDir;
 
     #[test]
@@ -623,8 +915,6 @@ mod tests {
 
     #[test]
     fn test_extract_game_metadata_rejects_zip_slip() {
-        use std::io::Write;
-
         // Create a zip with a "../escape.txt" entry
         let temp_dir = TempDir::new().unwrap();
         let zip_path = temp_dir.path().join("Content").join("!DOSmetadata.zip");
@@ -662,8 +952,6 @@ mod tests {
 
     #[test]
     fn test_extract_game_metadata_case_insensitive_prefix() {
-        use std::io::Write;
-
         // LaunchBox XML may use different case than zip entry paths
         // (e.g. eXoWin3X vs eXoWin3x). Extraction must match case-insensitively.
         let temp_dir = TempDir::new().unwrap();
@@ -930,6 +1218,257 @@ mod tests {
         let err_str = result.unwrap_err().to_string();
         assert!(
             err_str.contains("No zip files found"),
+            "unexpected error: {}",
+            err_str
+        );
+    }
+
+    // ---- Win9x tests ----
+
+    #[test]
+    fn test_ensure_win9x_parents_missing_source() {
+        let temp = TempDir::new().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let games_root = temp.path().join("games");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&games_root).unwrap();
+        // Neither pre-extracted VHDs nor utility zip exist
+
+        let result = ensure_win9x_parents(&cache_dir, &games_root);
+        assert!(result.is_err());
+        let err_str = result.unwrap_err().to_string();
+        assert!(
+            err_str.contains("Win9x parent VHD source not found"),
+            "unexpected error: {}",
+            err_str
+        );
+    }
+
+    #[test]
+    fn test_ensure_win9x_parents_pre_extracted() {
+        let temp = TempDir::new().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let games_root = temp.path().join("games");
+
+        // Create pre-extracted VHDs at the source location
+        let source_parent_dir = games_root.join("eXo").join("emulators/dosbox/x98/parent");
+        fs::create_dir_all(&source_parent_dir).unwrap();
+        fs::write(source_parent_dir.join("WIN95.VHD"), "vhd-data").unwrap();
+        fs::write(source_parent_dir.join("WIN98.VHD"), "vhd-data-2").unwrap();
+
+        let result = ensure_win9x_parents(&cache_dir, &games_root);
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
+
+        let base_dir = result.unwrap();
+        assert_eq!(base_dir, cache_dir.join("win9x-base"));
+
+        // Verify VHDs were copied to cache
+        let cached_parent = cache_dir.join("win9x-base/emulators/dosbox/x98/parent");
+        assert!(cached_parent.join("WIN95.VHD").exists());
+        assert!(cached_parent.join("WIN98.VHD").exists());
+    }
+
+    #[test]
+    fn test_ensure_win9x_parents_already_cached() {
+        let temp = TempDir::new().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let games_root = temp.path().join("games");
+
+        // Pre-populate the cache (simulates already cached state)
+        let cached_parent = cache_dir.join("win9x-base/emulators/dosbox/x98/parent");
+        fs::create_dir_all(&cached_parent).unwrap();
+        fs::write(cached_parent.join("WIN95.VHD"), "cached-vhd").unwrap();
+
+        // games_root doesn't need to exist for cached scenario
+        fs::create_dir_all(&games_root).unwrap();
+
+        let result = ensure_win9x_parents(&cache_dir, &games_root);
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
+        assert_eq!(result.unwrap(), cache_dir.join("win9x-base"));
+    }
+
+    #[test]
+    fn test_apply_win9x_parent_links_creates_hardlinks() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+
+        // Create base VHD parent files
+        let base_parent = base_dir.join("emulators/dosbox/x98/parent");
+        fs::create_dir_all(&base_parent).unwrap();
+        fs::write(base_parent.join("WIN95.VHD"), "vhd-parent-content").unwrap();
+        fs::write(base_parent.join("WIN98.VHD"), "vhd-parent-content-2").unwrap();
+
+        let count = apply_win9x_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count, 2);
+
+        // Verify VHD files are accessible from the game dir
+        let game_parent = cached_dir.join("emulators/dosbox/x98/parent");
+        assert!(game_parent.join("WIN95.VHD").exists());
+        assert!(game_parent.join("WIN98.VHD").exists());
+
+        // Verify content is accessible
+        let content = fs::read_to_string(game_parent.join("WIN95.VHD")).unwrap();
+        assert_eq!(content, "vhd-parent-content");
+    }
+
+    #[test]
+    fn test_apply_win9x_parent_links_creates_directories() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+
+        // base_dir has no VHD parent files — directories should still be created
+        let base_parent = base_dir.join("emulators/dosbox/x98/parent");
+        fs::create_dir_all(&base_parent).unwrap();
+
+        let count = apply_win9x_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count, 0);
+
+        // Both directories must be created regardless
+        assert!(cached_dir.join("emulators/dosbox/x98/parent").exists());
+        assert!(cached_dir.join("emulators/dosbox/x98").exists());
+    }
+
+    #[test]
+    fn test_apply_win9x_parent_links_no_source() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+        // base_dir doesn't have the parent directory at all
+
+        let count = apply_win9x_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count, 0);
+
+        // Directories should still be created even when source is absent
+        assert!(cached_dir.join("emulators/dosbox/x98/parent").exists());
+        assert!(cached_dir.join("emulators/dosbox/x98").exists());
+    }
+
+    #[test]
+    fn test_apply_win9x_parent_links_idempotent() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+
+        let base_parent = base_dir.join("emulators/dosbox/x98/parent");
+        fs::create_dir_all(&base_parent).unwrap();
+        fs::write(base_parent.join("WIN95.VHD"), "vhd-data").unwrap();
+
+        // First call
+        let count1 = apply_win9x_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count1, 1);
+
+        // Second call should not fail (idempotent)
+        let count2 = apply_win9x_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count2, 1);
+    }
+
+    #[test]
+    fn test_extract_game_data_zip_year_subdir() {
+        // Tests that extract_game_data_zip finds zips in year subdirectories
+        let temp = TempDir::new().unwrap();
+        let games_root = temp.path().join("games");
+        let dest = temp.path().join("dest");
+
+        // Create year-subdirectory structure: games_root/eXo/eXoWin9x/1998/MYGAME.zip
+        let year_dir = games_root.join("eXo/eXoWin9x/1998");
+        fs::create_dir_all(&year_dir).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+
+        // Create a minimal zip file for the game
+        let zip_path = year_dir.join("MYGAME.zip");
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip_writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip_writer.start_file("game.exe", options).unwrap();
+        zip_writer.write_all(b"game-binary").unwrap();
+        zip_writer.finish().unwrap();
+
+        // Call extract_game_data_zip with the Win9x prefix
+        let result = extract_game_data_zip(
+            &games_root,
+            Some("MYGAME"),
+            &dest,
+            None,
+            "eXo/eXoWin9x",
+            "eXoWin9x",
+        );
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
+
+        // The game data should be extracted into dest/eXoWin9x/1998/
+        let extracted_dir = dest.join("eXoWin9x/1998");
+        assert!(
+            extracted_dir.join("game.exe").exists(),
+            "game.exe should be extracted into year subdirectory"
+        );
+    }
+
+    #[test]
+    fn test_extract_game_data_zip_top_level_still_works() {
+        // Tests that top-level zip resolution still works after adding subdir search
+        let temp = TempDir::new().unwrap();
+        let games_root = temp.path().join("games");
+        let dest = temp.path().join("dest");
+
+        let data_dir = games_root.join("eXo/eXoDOS");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+
+        let zip_path = data_dir.join("DOOM.zip");
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip_writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip_writer.start_file("doom.exe", options).unwrap();
+        zip_writer.write_all(b"doom-binary").unwrap();
+        zip_writer.finish().unwrap();
+
+        let result = extract_game_data_zip(
+            &games_root,
+            Some("DOOM"),
+            &dest,
+            None,
+            "eXo/eXoDOS",
+            "eXoDOS",
+        );
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
+
+        // Should be extracted directly under dest/eXoDOS/ (no year subdir)
+        assert!(dest.join("eXoDOS/doom.exe").exists());
+    }
+
+    #[test]
+    fn test_resolve_zip_path_top_level() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path();
+        fs::write(dir.join("GAME.zip"), b"zip").unwrap();
+
+        let (path, subdir) = resolve_zip_path(dir, "GAME").unwrap();
+        assert_eq!(path, dir.join("GAME.zip"));
+        assert!(subdir.is_none());
+    }
+
+    #[test]
+    fn test_resolve_zip_path_in_subdir() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path();
+        let subdir_path = dir.join("1998");
+        fs::create_dir_all(&subdir_path).unwrap();
+        fs::write(subdir_path.join("GAME.zip"), b"zip").unwrap();
+
+        let (path, subdir) = resolve_zip_path(dir, "GAME").unwrap();
+        assert_eq!(path, subdir_path.join("GAME.zip"));
+        assert_eq!(subdir, Some("1998".to_string()));
+    }
+
+    #[test]
+    fn test_resolve_zip_path_not_found() {
+        let temp = TempDir::new().unwrap();
+        let result = resolve_zip_path(temp.path(), "NOTEXIST");
+        assert!(result.is_err());
+        let err_str = result.unwrap_err().to_string();
+        assert!(
+            err_str.contains("Game data not found"),
             "unexpected error: {}",
             err_str
         );

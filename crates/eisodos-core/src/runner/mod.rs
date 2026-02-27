@@ -102,6 +102,24 @@ pub fn prepare_game(
         None
     };
 
+    // For Win9x games, ensure the shared parent VHDs exist before copying.
+    // This is best-effort — failures are warned but do not abort the launch.
+    let win9x_base = if game.platform == Platform::Win9x {
+        if let Some(games_root) = games_root_for_platform {
+            match copy::ensure_win9x_parents(&config.cache_dir, games_root) {
+                Ok(base) => Some(base),
+                Err(e) => {
+                    tracing::warn!("Could not create Win9x parent VHDs: {}", e);
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     tracing::info!("Copying game files for '{}'", game.title);
     let cached_dir = copy::copy_game(game, config, on_progress)?;
 
@@ -118,6 +136,23 @@ pub fn prepare_game(
             Ok(_) => {}
             Err(e) => {
                 tracing::warn!("Failed to apply Win3.1 hardlinks: {}", e);
+            }
+        }
+    }
+
+    // Apply hardlinks for Win9x parent VHDs to save disk space.
+    if let Some(ref base_dir) = win9x_base {
+        match copy::apply_win9x_parent_links(&cached_dir, base_dir) {
+            Ok(count) if count > 0 => {
+                tracing::info!(
+                    "Hardlinked {} Win9x parent VHDs for '{}'",
+                    count,
+                    game.title
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("Failed to apply Win9x parent hardlinks: {}", e);
             }
         }
     }
@@ -182,7 +217,8 @@ pub fn run_game(
 /// the current eisodos settings (GL scaling, MT-32 MIDI boost, etc.).
 ///
 /// Each game's source root is resolved per-platform: DOS games use
-/// `config.resolved_games_root()` and Win3x games use `config.resolved_win3x_root()`.
+/// `config.resolved_games_root()`, Win3x games use `config.resolved_win3x_root()`,
+/// and Win9x games use `config.resolved_win9x_root()`.
 pub fn update_cached_confs(
     index: &GameIndex,
     config: &EisodosConfig,
@@ -197,8 +233,9 @@ pub fn update_cached_confs(
     // Validate that at least one root is available before iterating.
     let dos_root = config.resolved_games_root();
     let win3x_root = config.resolved_win3x_root();
+    let win9x_root = config.resolved_win9x_root();
 
-    if dos_root.is_none() && win3x_root.is_none() {
+    if dos_root.is_none() && win3x_root.is_none() && win9x_root.is_none() {
         return Err(EisodosError::Runner(
             "source_path not configured".to_string(),
         ));
@@ -216,6 +253,7 @@ pub fn update_cached_confs(
 
         let games_root = match game.platform {
             Platform::Win3x => win3x_root,
+            Platform::Win9x => win9x_root,
             _ => dos_root,
         };
 
