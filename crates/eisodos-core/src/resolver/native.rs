@@ -9,6 +9,8 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         ("dosbox-x", DosboxVariant::DosboxX),
         ("dosbox-staging", DosboxVariant::Staging),
         ("dosbox", DosboxVariant::Classic),
+        ("86Box", DosboxVariant::EightySixBox),
+        ("86box", DosboxVariant::EightySixBox),
     ];
 
     for (binary_name, variant) in binaries {

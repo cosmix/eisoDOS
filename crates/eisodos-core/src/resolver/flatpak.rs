@@ -14,6 +14,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         ("com.dosbox_x.DOSBox-X", DosboxVariant::DosboxX),
         ("io.github.dosbox-staging", DosboxVariant::Staging),
         ("com.dosbox.DOSBox", DosboxVariant::Classic),
+        ("net._86box._86Box", DosboxVariant::EightySixBox),
     ];
 
     for (app_id, variant) in flatpaks {

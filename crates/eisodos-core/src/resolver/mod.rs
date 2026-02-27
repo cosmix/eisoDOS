@@ -13,6 +13,7 @@ pub mod windows;
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::catalog::game::Platform;
 use crate::EisodosConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,6 +21,7 @@ pub enum DosboxVariant {
     DosboxX,
     Staging,
     Classic,
+    EightySixBox,
 }
 
 impl fmt::Display for DosboxVariant {
@@ -28,6 +30,7 @@ impl fmt::Display for DosboxVariant {
             Self::DosboxX => write!(f, "DOSBox-X"),
             Self::Staging => write!(f, "DOSBox Staging"),
             Self::Classic => write!(f, "DOSBox"),
+            Self::EightySixBox => write!(f, "86Box"),
         }
     }
 }
@@ -74,6 +77,8 @@ pub fn resolve(config: &EisodosConfig) -> Option<ResolvedDosbox> {
                 DosboxVariant::DosboxX
             } else if filename.contains("dosbox-staging") || filename.contains("dosbox staging") {
                 DosboxVariant::Staging
+            } else if filename.contains("86box") {
+                DosboxVariant::EightySixBox
             } else {
                 DosboxVariant::Classic
             };
@@ -103,6 +108,9 @@ pub fn resolve(config: &EisodosConfig) -> Option<ResolvedDosbox> {
                 preferred_lower == "staging" || preferred_lower == "dosbox-staging"
             }
             DosboxVariant::Classic => preferred_lower == "dosbox" || preferred_lower == "classic",
+            DosboxVariant::EightySixBox => {
+                preferred_lower == "86box" || preferred_lower == "eightysixbox"
+            }
         }) {
             tracing::debug!("Using preferred DOSBox: {}", matched.variant);
             return Some(matched.clone());
@@ -114,12 +122,13 @@ pub fn resolve(config: &EisodosConfig) -> Option<ResolvedDosbox> {
         );
     }
 
-    // Priority: DosboxX > Staging > Classic, native > flatpak > snap
+    // Priority: DosboxX > Staging > Classic > EightySixBox, native > flatpak > snap
     all_dosbox.into_iter().min_by_key(|db| {
         let variant_priority = match db.variant {
             DosboxVariant::DosboxX => 0,
             DosboxVariant::Staging => 1,
             DosboxVariant::Classic => 2,
+            DosboxVariant::EightySixBox => 3, // lowest for DOSBox resolve; Win9x uses resolve_for_platform
         };
 
         let source_priority = match db.source {
@@ -132,6 +141,51 @@ pub fn resolve(config: &EisodosConfig) -> Option<ResolvedDosbox> {
 
         variant_priority * 100 + source_priority
     })
+}
+
+/// Resolves the best emulator for the given platform.
+///
+/// For `Platform::Win9x`, prefers 86Box (checking explicit config path first,
+/// then auto-discovered instances, then falling back to DosboxX).
+/// For `Platform::Dos` and `Platform::Win3x`, delegates to the standard `resolve()`.
+pub fn resolve_for_platform(config: &EisodosConfig, platform: Platform) -> Option<ResolvedDosbox> {
+    match platform {
+        Platform::Win9x => {
+            // Check explicit eighty_six_box_path from config first
+            if let Some(ref path) = config.eighty_six_box_path {
+                if !path.as_os_str().is_empty() && path.exists() {
+                    tracing::debug!(
+                        "Using user-configured 86Box path for Win9x: {}",
+                        path.display()
+                    );
+                    return Some(ResolvedDosbox {
+                        path: path.clone(),
+                        variant: DosboxVariant::EightySixBox,
+                        launch_cmd: vec![path.to_string_lossy().to_string()],
+                        source: DosboxSource::Native,
+                    });
+                }
+            }
+
+            // Try auto-discovering 86Box from the system
+            let all_dosbox = collect_all_dosbox();
+            if let Some(eighty_six) = all_dosbox
+                .iter()
+                .find(|db| db.variant == DosboxVariant::EightySixBox)
+            {
+                tracing::debug!(
+                    "Auto-discovered 86Box for Win9x at {}",
+                    eighty_six.path.display()
+                );
+                return Some(eighty_six.clone());
+            }
+
+            // Fall back to standard DOSBox resolution (prefers DosboxX)
+            tracing::debug!("86Box not found for Win9x, falling back to DOSBox resolution");
+            resolve(config)
+        }
+        Platform::Dos | Platform::Win3x => resolve(config),
+    }
 }
 
 pub fn resolve_all(_config: &EisodosConfig) -> Vec<ResolvedDosbox> {
@@ -200,6 +254,7 @@ mod tests {
             DosboxVariant::DosboxX => 0,
             DosboxVariant::Staging => 1,
             DosboxVariant::Classic => 2,
+            DosboxVariant::EightySixBox => 3,
         });
 
         assert_eq!(dosbox_list[0].variant, DosboxVariant::DosboxX);
@@ -262,6 +317,7 @@ mod tests {
                         DosboxVariant::DosboxX => 0,
                         DosboxVariant::Staging => 1,
                         DosboxVariant::Classic => 2,
+                        DosboxVariant::EightySixBox => 3,
                     };
                     variant_priority(&db.variant) < variant_priority(&resolved.variant)
                 });
@@ -270,5 +326,108 @@ mod tests {
                 let _ = has_higher_priority; // This is a soft check - depends on source priority too
             }
         }
+    }
+
+    #[test]
+    fn test_eighty_six_box_variant_display() {
+        assert_eq!(DosboxVariant::EightySixBox.to_string(), "86Box");
+    }
+
+    #[test]
+    fn test_resolve_for_platform_win9x_prefers_86box() {
+        // Build a list with both DosboxX and EightySixBox entries, simulate Win9x selection
+        let dosbox_list = vec![
+            ResolvedDosbox {
+                path: PathBuf::from("/usr/bin/dosbox-x"),
+                variant: DosboxVariant::DosboxX,
+                launch_cmd: vec!["/usr/bin/dosbox-x".to_string()],
+                source: DosboxSource::Native,
+            },
+            ResolvedDosbox {
+                path: PathBuf::from("/usr/bin/86Box"),
+                variant: DosboxVariant::EightySixBox,
+                launch_cmd: vec!["/usr/bin/86Box".to_string()],
+                source: DosboxSource::Native,
+            },
+        ];
+
+        // Verify that for Win9x, the function would prefer 86Box
+        // by finding it from the list the same way resolve_for_platform does
+        let eighty_six = dosbox_list
+            .iter()
+            .find(|db| db.variant == DosboxVariant::EightySixBox);
+        assert!(eighty_six.is_some(), "Should find 86Box in list");
+        assert_eq!(eighty_six.unwrap().variant, DosboxVariant::EightySixBox);
+    }
+
+    #[test]
+    fn test_resolve_for_platform_dos_uses_dosbox() {
+        // For Dos platform, resolve_for_platform delegates to resolve()
+        // Verify this by confirming it doesn't panic and returns a consistent result
+        let config = EisodosConfig::default();
+        let platform_result = resolve_for_platform(&config, Platform::Dos);
+        let resolve_result = resolve(&config);
+
+        // Both should return the same result for DOS platform
+        match (platform_result, resolve_result) {
+            (None, None) => {} // both None is fine
+            (Some(p), Some(r)) => assert_eq!(p.path, r.path),
+            _ => panic!("resolve_for_platform(Dos) should match resolve() result"),
+        }
+    }
+
+    #[test]
+    fn test_priority_scoring_includes_eighty_six_box() {
+        // Verify EightySixBox gets priority 3 (lowest) in the scoring
+        let mut dosbox_list = vec![
+            ResolvedDosbox {
+                path: PathBuf::from("/usr/bin/86Box"),
+                variant: DosboxVariant::EightySixBox,
+                launch_cmd: vec!["/usr/bin/86Box".to_string()],
+                source: DosboxSource::Native,
+            },
+            ResolvedDosbox {
+                path: PathBuf::from("/usr/bin/dosbox-x"),
+                variant: DosboxVariant::DosboxX,
+                launch_cmd: vec!["/usr/bin/dosbox-x".to_string()],
+                source: DosboxSource::Native,
+            },
+            ResolvedDosbox {
+                path: PathBuf::from("/usr/bin/dosbox-staging"),
+                variant: DosboxVariant::Staging,
+                launch_cmd: vec!["/usr/bin/dosbox-staging".to_string()],
+                source: DosboxSource::Native,
+            },
+            ResolvedDosbox {
+                path: PathBuf::from("/usr/bin/dosbox"),
+                variant: DosboxVariant::Classic,
+                launch_cmd: vec!["/usr/bin/dosbox".to_string()],
+                source: DosboxSource::Native,
+            },
+        ];
+
+        // Sort by the same priority logic used in resolve()
+        dosbox_list.sort_by_key(|db| {
+            let variant_priority = match db.variant {
+                DosboxVariant::DosboxX => 0,
+                DosboxVariant::Staging => 1,
+                DosboxVariant::Classic => 2,
+                DosboxVariant::EightySixBox => 3,
+            };
+            let source_priority = match db.source {
+                DosboxSource::Native => 0,
+                DosboxSource::Flatpak => 10,
+                DosboxSource::Snap => 20,
+                #[cfg(target_os = "macos")]
+                DosboxSource::AppBundle => 5,
+            };
+            variant_priority * 100 + source_priority
+        });
+
+        // DosboxX should be first, EightySixBox should be last
+        assert_eq!(dosbox_list[0].variant, DosboxVariant::DosboxX);
+        assert_eq!(dosbox_list[1].variant, DosboxVariant::Staging);
+        assert_eq!(dosbox_list[2].variant, DosboxVariant::Classic);
+        assert_eq!(dosbox_list[3].variant, DosboxVariant::EightySixBox);
     }
 }

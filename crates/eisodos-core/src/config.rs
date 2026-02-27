@@ -31,6 +31,10 @@ pub struct EisodosConfig {
     /// are loaded alongside DOS and Win3x games.
     #[serde(default)]
     pub win9x_source_path: Option<PathBuf>,
+    /// Explicit path to an 86Box executable. When set, Win9x games prefer this
+    /// over auto-detected 86Box installations.
+    #[serde(default)]
+    pub eighty_six_box_path: Option<PathBuf>,
 }
 
 impl Default for EisodosConfig {
@@ -61,6 +65,7 @@ impl Default for EisodosConfig {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         }
     }
 }
@@ -109,6 +114,13 @@ impl EisodosConfig {
     /// Returns the eXoWin9x root directory if configured and non-empty.
     pub fn resolved_win9x_root(&self) -> Option<&Path> {
         self.win9x_source_path
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
+    /// Returns the 86Box executable path if configured and non-empty.
+    pub fn resolved_eighty_six_box_path(&self) -> Option<&Path> {
+        self.eighty_six_box_path
             .as_deref()
             .filter(|p| !p.as_os_str().is_empty())
     }
@@ -236,6 +248,7 @@ mod tests {
         assert!(config.preferred_dosbox.is_none());
         assert!(config.win3x_source_path.is_none());
         assert!(config.win9x_source_path.is_none());
+        assert!(config.eighty_six_box_path.is_none());
     }
 
     #[test]
@@ -283,6 +296,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
 
         assert!(!cache_dir.exists());
@@ -308,6 +322,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(source.as_path()));
@@ -324,6 +339,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
 
         assert!(config.resolved_games_root().is_none());
@@ -340,6 +356,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
         assert!(config_none.resolved_win3x_root().is_none());
 
@@ -370,6 +387,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
         assert!(config_none.resolved_win9x_root().is_none());
 
@@ -387,5 +405,58 @@ mod tests {
             config_set.resolved_win9x_root(),
             Some(Path::new("/mnt/win9x"))
         );
+    }
+
+    #[test]
+    fn test_eighty_six_box_path_serialization() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.toml");
+
+        let mut config = EisodosConfig::default();
+        config.eighty_six_box_path = Some(PathBuf::from("/usr/bin/86Box"));
+
+        config.save_to(&config_path).unwrap();
+        let loaded = EisodosConfig::load_from(&config_path).unwrap();
+        assert_eq!(
+            loaded.eighty_six_box_path,
+            Some(PathBuf::from("/usr/bin/86Box"))
+        );
+    }
+
+    #[test]
+    fn test_resolved_eighty_six_box_path() {
+        let config_none = EisodosConfig {
+            source_path: PathBuf::new(),
+            cache_dir: PathBuf::from("/tmp/cache"),
+            index_path: PathBuf::from("/tmp/index.bin"),
+            preferred_dosbox: None,
+            mt32_rom_dir: None,
+            dosbox_path: None,
+            win3x_source_path: None,
+            win9x_source_path: None,
+            eighty_six_box_path: None,
+        };
+        assert!(config_none.resolved_eighty_six_box_path().is_none());
+
+        let config_empty = EisodosConfig {
+            eighty_six_box_path: Some(PathBuf::new()),
+            ..config_none.clone()
+        };
+        assert!(config_empty.resolved_eighty_six_box_path().is_none());
+
+        let config_set = EisodosConfig {
+            eighty_six_box_path: Some(PathBuf::from("/usr/bin/86Box")),
+            ..config_empty
+        };
+        assert_eq!(
+            config_set.resolved_eighty_six_box_path(),
+            Some(Path::new("/usr/bin/86Box"))
+        );
+    }
+
+    #[test]
+    fn test_default_eighty_six_box_path_is_none() {
+        let config = EisodosConfig::default();
+        assert!(config.eighty_six_box_path.is_none());
     }
 }
