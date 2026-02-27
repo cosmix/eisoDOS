@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use eisodos_core::catalog::{Game, GameIndex};
-use eisodos_core::resolver::{self, resolve, ResolvedDosbox};
+use eisodos_core::resolver::{self, resolve, resolve_for_platform, ResolvedDosbox};
 use eisodos_core::runner::dosbox_overrides;
 use eisodos_core::{cache::CacheManager, runner, EisodosConfig, Platform};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -648,19 +648,28 @@ impl App {
     }
 
     pub fn launch_selected(&mut self) -> Result<()> {
-        let dosbox = match &self.dosbox {
-            Some(db) => db,
-            None => {
-                self.message = Some("No DOSBox found. Cannot launch games.".to_string());
-                return Ok(());
-            }
-        };
-
-        // Grab platform + id before mutable borrows
+        // Get game info first to determine platform
         let (game_platform, game_id) = match self.selected_game() {
             Some(g) => (g.platform, g.id.clone()),
             None => {
                 self.message = Some("No game selected.".to_string());
+                return Ok(());
+            }
+        };
+
+        // Use platform-aware resolution
+        let dosbox = match resolve_for_platform(&self.config, game_platform) {
+            Some(db) => db,
+            None => {
+                if game_platform == Platform::Win9x {
+                    self.message = Some(
+                        "86Box is required for Windows 9x games but was not found. \
+                         Install 86Box or set eighty_six_box_path in config."
+                            .to_string(),
+                    );
+                } else {
+                    self.message = Some("No DOSBox found. Cannot launch games.".to_string());
+                }
                 return Ok(());
             }
         };
@@ -753,7 +762,7 @@ impl App {
         match prepare_result {
             Ok(prepared) => {
                 println!("Launching: {}", game.title);
-                match runner::launch_game(&prepared, dosbox) {
+                match runner::launch_game(&prepared, &dosbox) {
                     Ok(status) => {
                         if status.success() {
                             println!("Game exited successfully.");
@@ -838,6 +847,7 @@ impl App {
                 resolver::DosboxVariant::DosboxX => "dosbox-x".to_string(),
                 resolver::DosboxVariant::Staging => "dosbox-staging".to_string(),
                 resolver::DosboxVariant::Classic => "dosbox".to_string(),
+                resolver::DosboxVariant::EightySixBox => "86box".to_string(),
             };
             (label, value)
         }));

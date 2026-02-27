@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
-use crate::resolver::ResolvedDosbox;
+use crate::resolver::{DosboxVariant, ResolvedDosbox};
 use crate::EisodosError;
 
 pub fn launch(
@@ -39,8 +39,19 @@ fn build_command(dosbox: &ResolvedDosbox, conf_path: &Path, game_dir: &Path) -> 
         command
     };
 
-    cmd.arg("-conf");
-    cmd.arg(conf_path);
+    match dosbox.variant {
+        DosboxVariant::EightySixBox => {
+            cmd.arg("--vmpath");
+            cmd.arg(game_dir);
+            cmd.arg("--config");
+            cmd.arg(conf_path);
+            cmd.arg("--noconfirm");
+        }
+        _ => {
+            cmd.arg("-conf");
+            cmd.arg(conf_path);
+        }
+    }
     cmd.current_dir(game_dir);
 
     // On Windows, spawn DOSBox in a new process group to isolate it from the
@@ -129,5 +140,26 @@ mod tests {
         let cmd = build_command(&dosbox, conf_path, game_dir);
 
         assert_eq!(cmd.get_current_dir(), Some(game_dir));
+    }
+
+    #[test]
+    fn test_build_command_eighty_six_box() {
+        let dosbox = ResolvedDosbox {
+            path: PathBuf::from("/usr/bin/86Box"),
+            variant: DosboxVariant::EightySixBox,
+            launch_cmd: vec![],
+            source: DosboxSource::Native,
+        };
+        let conf_path = Path::new("/path/to/86box_adapted.cfg");
+        let game_dir = Path::new("/path/to/game");
+        let cmd = build_command(&dosbox, conf_path, game_dir);
+        let program = cmd.get_program();
+        assert_eq!(program, "/usr/bin/86Box");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args[0], "--vmpath");
+        assert_eq!(args[1], "/path/to/game");
+        assert_eq!(args[2], "--config");
+        assert_eq!(args[3], "/path/to/86box_adapted.cfg");
+        assert_eq!(args[4], "--noconfirm");
     }
 }
