@@ -130,6 +130,7 @@ The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already con
 ## eXoDOS v6 Game Data Structure
 
 ### Directory Layout
+
 ```
 <exodos_root>/
   Content/
@@ -141,11 +142,13 @@ The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already con
 ```
 
 ### Game Data Archives
+
 - Game data stored as `{bat_stem}.zip` (e.g., "Legend of Kyrandia Book 1 (1992).zip")
 - The `bat_stem` comes from `<ApplicationPath>` XML field: `eXo\eXoDOS\!dos\Legend of Kyrandia Book 1 (1992)\Legend of Kyrandia Book 1 (1992).bat` → bat_stem is "Legend of Kyrandia Book 1 (1992)"
 - Inside the zip: game files are in a subdirectory like `kyra1/` which becomes the DOSBox mount target
 
 ### Metadata Structure
+
 - `!DOSmetadata.zip` contains metadata organized by `root_folder` paths
 - Each game has: dosbox.conf, .bat launcher, sometimes extras/docs
 - dosbox.conf uses Windows-style relative paths (e.g., `.\eXoDOS\kyra1`)
@@ -153,6 +156,7 @@ The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already con
 ## Configuration Evolution
 
 ### source_path Disambiguation
+
 - Added `games_root` config field to disambiguate from XML path
 - `resolved_games_root()` falls back to `source_path` if it's a directory
 - Auto-discovery: `resolve_xml_path()` finds XML from:
@@ -162,6 +166,7 @@ The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already con
   4. Extract from `XODOSMetadata.zip` if found
 
 ### Cache Structure
+
 - Game metadata: `{cache_dir}/games/{game_id}/` (dosbox.conf, .bat files)
 - Game data: `{cache_dir}/games/{game_id}/eXoDOS/` (actual game files)
 - The subdirectory structure ensures dosbox.conf relative paths like `.\eXoDOS\kyra1` resolve correctly
@@ -169,17 +174,20 @@ The runner ALSO hardcodes `eXo/eXoDOS/!dos` but the XML's RootFolder already con
 ## Multi-Version Game Handling
 
 ### Separate Versions in XML
+
 - Different game versions (e.g., King's Quest I: PCjr, EGA, SCI, 2001) appear as separate `<Game>` entries in LaunchBox XML
 - Each version has unique `<ID>`, `<Title>`, `<ApplicationPath>`, and `<RootFolder>`
 - eisodos displays all versions as separate entries in game list
 - Users can search and launch any version independently
 
 ### Single-Entry Games with Internal Variants
+
 - Some games have one XML entry but multiple variants selectable within DOSBox (e.g., Heart of China with Sound Blaster vs. MT-32 audio)
 - Launcher bat file or DOSBox menu handles variant selection
 - eisodos launches the game; user chooses variant interactively
 
 ### AlternateName Metadata
+
 - XML contains 8,826 `<AlternateName>` entries
 - These are metadata labels (alternative titles, regional names) NOT separate playable versions
 - Only 1 `<AdditionalApplication>` entry exists (a utility, not a game variant)
@@ -201,21 +209,22 @@ The eXoWin3x collection mirrors eXoDOS with Windows 3.x games (1,140 titles):
 
 ### Key Differences from eXoDOS
 
-| Aspect | eXoDOS | eXoWin3x |
-|--------|--------|----------|
-| XML catalog | `xml/all/MS-DOS.xml` | `xml/Windows 3x.xml` |
-| XML zip archive | `Content/XODOSMetadata.zip` | `Content/XOWin3xMetadata.zip` |
-| Metadata zip | `Content/!DOSmetadata.zip` | `Content/!Win3Xmetadata.zip` |
-| Game data dir | `eXo/eXoDOS/` | `eXo/eXoWin3x/` |
-| Metadata path | `eXo/eXoDOS/!dos/<game>/` | `eXo/eXoWin3x/!win3x/<game>/` |
-| Platform tag | `MS-DOS` | `Windows 3x` |
-| Launch pattern | Direct DOS execution | `win runexit <app>` (boots Windows 3.1) |
-| Game count | 7,600+ | 1,140 |
-| Data extraction subdir | `eXoDOS/` under cache | `eXoWin3x/` under cache |
+| Aspect                 | eXoDOS                      | eXoWin3x                                |
+| ---------------------- | --------------------------- | --------------------------------------- |
+| XML catalog            | `xml/all/MS-DOS.xml`        | `xml/Windows 3x.xml`                    |
+| XML zip archive        | `Content/XODOSMetadata.zip` | `Content/XOWin3xMetadata.zip`           |
+| Metadata zip           | `Content/!DOSmetadata.zip`  | `Content/!Win3Xmetadata.zip`            |
+| Game data dir          | `eXo/eXoDOS/`               | `eXo/eXoWin3x/`                         |
+| Metadata path          | `eXo/eXoDOS/!dos/<game>/`   | `eXo/eXoWin3x/!win3x/<game>/`           |
+| Platform tag           | `MS-DOS`                    | `Windows 3x`                            |
+| Launch pattern         | Direct DOS execution        | `win runexit <app>` (boots Windows 3.1) |
+| Game count             | 7,600+                      | 1,140                                   |
+| Data extraction subdir | `eXoDOS/` under cache       | `eXoWin3x/` under cache                 |
 
 ### XML Format
 
 Identical LaunchBox XML format with Platform field = "Windows 3x":
+
 - `<ApplicationPath>eXo\eXoWin3X\!win3x\MSEnt3\Microsoft Entertainment Pack 3 (1991).bat</ApplicationPath>`
 - `<RootFolder>eXo\eXoWin3X\!win3x\MSEnt3</RootFolder>`
 - `<Platform>Windows 3x</Platform>`
@@ -255,22 +264,27 @@ different filesystem than base, or filesystem doesn't support hardlinks).
 Current eXoDOS-specific hardcodings that need CollectionSource abstraction:
 
 ### catalog/mod.rs (XML resolution)
+
 - Line 31: `"xml/all/MS-DOS.xml"` — extracted XML check path
 - Line 37: `"xml".join("MS-DOS.xml")` — cached XML path
 - Line 43: `"Content/XODOSMetadata.zip"` — source metadata archive
 - Line 68: `"xml/all/MS-DOS.xml"` — zip entry name to extract
 
 ### runner/copy.rs (game extraction)
+
 - Line 100: `dest.join("eXoDOS")` — game data extraction check
 - Line 123: `"Content/!DOSmetadata.zip"` — metadata zip path
 - Line 201: `games_root.join("eXo/eXoDOS")` — game data zip directory
 - Line 207: `dest.join("eXoDOS")` — extraction destination subdir
 
 ### catalog/game.rs (defaults)
+
 - Line 25: `"MS-DOS".to_string()` — default platform (will become Platform::Dos enum)
 
 ### Architecture Decision: CollectionSource Pattern
+
 All hardcoded paths are encapsulated in `CollectionSource` struct with factory methods:
+
 - `CollectionSource::exodos()` — all eXoDOS-specific paths
 - `CollectionSource::win3x()` — all eXoWin3x-specific paths
 - `Platform::collection_source()` — derive from Platform enum
@@ -282,3 +296,91 @@ eisodos supports both eXoDOS and eXoWin3x collections. The Platform enum (Dos, W
 Win3x games share a common Windows 3.1 base (WINDOWS directory, CONFIG.SYS, AUTOEXEC.BAT) extracted once to cache_dir/win31-base and hardlinked into each game's cache for disk space savings.
 
 Key files: catalog/game.rs (Platform, CollectionSource), config.rs (load_index, resolved_win3x_root), runner/mod.rs (resolved_root_for_platform, prepare_game with win31 base), runner/copy.rs (ensure_win31_base, apply_win31_hardlinks).
+
+## eXoWin9x Distribution Structure
+
+The eXoWin9x collection adds 635+ Windows 9x games (1994-1996 volumes) using a VHD parent/child differencing architecture:
+
+```
+<win9x_root>/
+  Content/
+    !Win9Xmetadata.zip        <- Per-game: Play.conf, Install.bat, <game>.bat
+    XOWin9xMetadata.zip       <- LaunchBox XML at xml/all/1994-1996.9x
+  eXo/
+    util/
+      utilWin9x.zip           <- Contains EXTWin9x.zip (parent VHDs + emulators)
+    emulators/                <- Only if Windows setup was run
+      dosbox/x98/parent/      <- Shared parent VHDs (pre-extracted)
+    eXoWin9x/
+      1994/<Game>.zip         <- Year-based subdirs; each zip: <Game>.vhd + media
+      1995/<Game>.zip
+      1996/<Game>.zip
+      !win9x/                 <- Extracted metadata destination
+        <YEAR>/<Game>/Play.conf, Install.bat, <Game>.bat
+```
+
+### VHD Parent/Child Differencing Architecture
+
+7 shared parent VHDs (~2.1 GB total) contain Windows 9x OS installations. Per-game VHDs (~6-19 MB) hold only game-specific data on D: drive.
+
+At runtime, DOSBox-X's `vhdmake -f -l` creates a temporary differencing child from the parent VHD. The `-f` flag force-overwrites, so each session starts with a clean OS slate. The child is discarded after exit.
+
+**Parent VHDs** (source: `eXo/util/utilWin9x.zip` → `EXTWin9x.zip` → `emulators/dosbox/x98/parent/`):
+
+| Parent VHD         | Games | Size   | Purpose                   |
+| ------------------ | ----- | ------ | ------------------------- |
+| `W98-C.vhd`        | 544   | 378 MB | Standard Windows 98       |
+| `W98-C-Net.vhd`    | 59    | 376 MB | Win98 + networking        |
+| `win98Jap.vhd`     | 20    | 448 MB | Japanese Windows 98       |
+| `W98-C-Net2.vhd`   | 8     | 374 MB | Network variant 2         |
+| `Win95DX8.vhd`     | 3     | 252 MB | Windows 95 + DirectX 8    |
+| `Win98Chinese.vhd` | 1     | 260 MB | Chinese Windows 98        |
+| `W95-C.vhd`        | 1     | -      | Windows 95 target variant |
+
+### Play.conf Autoexec Pattern
+
+Every Win9x game's `[autoexec]` section follows:
+
+```
+vhdmake -f -l .\emulators\dosbox\x98\parent\<PARENT>.vhd .\emulators\dosbox\x98\<TARGET>.vhd
+IMGMOUNT c .\emulators\dosbox\x98\<TARGET>.vhd
+IMGMOUNT d ".\eXoWin9x\<YEAR>\<Game>\<Game>.vhd"
+IMGMOUNT e <media_path> -t cdrom -ide 2m
+BOOT -l c
+```
+
+Play.conf is ~96KB (full DOSBox-X config). E: drive media: 324 CUE/BIN, 143 ISO, 132 ZIP, ~20 multi-disc CUE.
+
+### Key Differences from eXoDOS/eXoWin3x
+
+| Aspect             | eXoDOS                    | eXoWin3x                       | eXoWin9x                             |
+| ------------------ | ------------------------- | ------------------------------ | ------------------------------------ |
+| XML catalog        | `xml/all/MS-DOS.xml`      | `xml/Windows 3x.xml`           | `xml/all/1994-1996.9x` (.9x ext)     |
+| Metadata zip       | `!DOSmetadata.zip`        | `!Win3Xmetadata.zip`           | `!Win9Xmetadata.zip`                 |
+| XML zip            | `XODOSMetadata.zip`       | `XOWin3xMetadata.zip`          | `XOWin9xMetadata.zip`                |
+| Game data layout   | `eXo/eXoDOS/<stem>.zip`   | `eXo/eXoWin3x/<stem>.zip`      | `eXo/eXoWin9x/<YEAR>/<Game>.zip`     |
+| Config file        | `dosbox.conf`             | `dosbox.conf`                  | `Play.conf` (~96KB DOSBox-X)         |
+| Platform tag       | `MS-DOS`                  | `Windows 3x`                   | `Windows 9x`                         |
+| Metadata prefix    | `eXo/eXoDOS/!dos/<game>/` | `eXo/eXoWin3x/!win3x/<game>/`  | `eXo/eXoWin9x/!win9x/<YEAR>/<game>/` |
+| Space optimization | N/A                       | Shared Win3.1 base + hardlinks | Shared parent VHD hardlinks          |
+| Autoexec commands  | MOUNT/IMGMOUNT            | MOUNT/IMGMOUNT                 | vhdmake + IMGMOUNT + BOOT            |
+
+### Disk Space Strategy for eisodos
+
+- Extract parent VHDs once to `{cache_dir}/win9x-base/parent/` (~2.1 GB)
+- Hardlink parent VHDs into each game's `emulators/dosbox/x98/parent/` (zero extra space)
+- Create `emulators/dosbox/x98/` for runtime child VHD (created by vhdmake at launch)
+- Per-game VHD + media extracted normally (~6-50 MB per game)
+- Same pattern as Win3x ensure_win31_base + apply_win31_hardlinks
+
+### Extension Points for Win9x Support
+
+Key files requiring modification:
+
+- catalog/game.rs: Platform::Win9x variant, CollectionSource::win9x() factory
+- config.rs: win9x_source_path field, resolved_win9x_root(), load_index() Win9x source
+- runner/copy.rs: ensure_win9x_parents() (nested zip extraction), apply_win9x_parent_links(), year-based subdirectory search in extract_game_data_zip
+- runner/dosbox_conf.rs: Add VHDMAKE to rewrite_line() condition (existing rewrite_unquoted_mount handles path positions correctly)
+- runner/mod.rs: resolved_root_for_platform Win9x routing, prepare_game parent VHD flow
+- tui/app.rs: SETTINGS_FIELD_COUNT 5→6, Win9x source field, platform filter cycle
+- cli/mod.rs: PlatformFilter::Win9x variant
