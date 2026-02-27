@@ -27,6 +27,10 @@ pub struct EisodosConfig {
     /// are loaded alongside DOS games.
     #[serde(default)]
     pub win3x_source_path: Option<PathBuf>,
+    /// Root directory of the eXoWin9x collection. When set, Windows 9x games
+    /// are loaded alongside DOS and Win3x games.
+    #[serde(default)]
+    pub win9x_source_path: Option<PathBuf>,
 }
 
 impl Default for EisodosConfig {
@@ -56,6 +60,7 @@ impl Default for EisodosConfig {
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
+            win9x_source_path: None,
         }
     }
 }
@@ -97,6 +102,13 @@ impl EisodosConfig {
     /// Returns the eXoWin3x root directory if configured and non-empty.
     pub fn resolved_win3x_root(&self) -> Option<&Path> {
         self.win3x_source_path
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
+    /// Returns the eXoWin9x root directory if configured and non-empty.
+    pub fn resolved_win9x_root(&self) -> Option<&Path> {
+        self.win9x_source_path
             .as_deref()
             .filter(|p| !p.as_os_str().is_empty())
     }
@@ -157,8 +169,8 @@ impl EisodosConfig {
         match crate::catalog::resolve_xml_path(&self.source_path, &self.cache_dir) {
             Ok(xml_path) => sources.push((xml_path, self.source_path.clone())),
             Err(e) => {
-                if self.win3x_source_path.is_none() {
-                    // No win3x either — try cache fallback
+                if self.win3x_source_path.is_none() && self.win9x_source_path.is_none() {
+                    // No win3x or win9x either — try cache fallback
                     tracing::warn!("Source unavailable ({}), attempting cached index", e);
                     return crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or(e);
                 }
@@ -173,6 +185,17 @@ impl EisodosConfig {
                 Ok(xml_path) => sources.push((xml_path, win3x_path.clone())),
                 Err(e) => {
                     tracing::warn!("Win3x source unavailable ({}), skipping", e);
+                }
+            }
+        }
+
+        // Try the Win9x collection if configured
+        if let Some(ref win9x_path) = self.win9x_source_path {
+            let win9x_source = CollectionSource::win9x();
+            match crate::catalog::resolve_xml_path_for(win9x_path, &self.cache_dir, &win9x_source) {
+                Ok(xml_path) => sources.push((xml_path, win9x_path.clone())),
+                Err(e) => {
+                    tracing::warn!("Win9x source unavailable ({}), skipping", e);
                 }
             }
         }
@@ -212,6 +235,7 @@ mod tests {
         assert!(config.index_path.to_string_lossy().contains("index.bin"));
         assert!(config.preferred_dosbox.is_none());
         assert!(config.win3x_source_path.is_none());
+        assert!(config.win9x_source_path.is_none());
     }
 
     #[test]
@@ -258,6 +282,7 @@ mod tests {
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
+            win9x_source_path: None,
         };
 
         assert!(!cache_dir.exists());
@@ -282,6 +307,7 @@ mod tests {
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
+            win9x_source_path: None,
         };
 
         assert_eq!(config.resolved_games_root(), Some(source.as_path()));
@@ -297,6 +323,7 @@ mod tests {
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
+            win9x_source_path: None,
         };
 
         assert!(config.resolved_games_root().is_none());
@@ -312,6 +339,7 @@ mod tests {
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
+            win9x_source_path: None,
         };
         assert!(config_none.resolved_win3x_root().is_none());
 
@@ -328,6 +356,36 @@ mod tests {
         assert_eq!(
             config_set.resolved_win3x_root(),
             Some(Path::new("/mnt/win3x"))
+        );
+    }
+
+    #[test]
+    fn test_resolved_win9x_root() {
+        let config_none = EisodosConfig {
+            source_path: PathBuf::new(),
+            cache_dir: PathBuf::from("/tmp/cache"),
+            index_path: PathBuf::from("/tmp/index.bin"),
+            preferred_dosbox: None,
+            mt32_rom_dir: None,
+            dosbox_path: None,
+            win3x_source_path: None,
+            win9x_source_path: None,
+        };
+        assert!(config_none.resolved_win9x_root().is_none());
+
+        let config_empty = EisodosConfig {
+            win9x_source_path: Some(PathBuf::new()),
+            ..config_none.clone()
+        };
+        assert!(config_empty.resolved_win9x_root().is_none());
+
+        let config_set = EisodosConfig {
+            win9x_source_path: Some(PathBuf::from("/mnt/win9x")),
+            ..config_empty
+        };
+        assert_eq!(
+            config_set.resolved_win9x_root(),
+            Some(Path::new("/mnt/win9x"))
         );
     }
 }

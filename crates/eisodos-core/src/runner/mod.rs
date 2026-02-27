@@ -55,6 +55,7 @@ fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
 fn resolved_root_for_platform<'a>(game: &Game, config: &'a EisodosConfig) -> Option<&'a Path> {
     match game.platform {
         Platform::Win3x => config.resolved_win3x_root(),
+        Platform::Win9x => config.resolved_win9x_root(),
         _ => config.resolved_games_root(),
     }
 }
@@ -77,6 +78,7 @@ pub fn prepare_game(
     if !was_cached {
         let games_root = games_root_for_platform.ok_or_else(|| match game.platform {
             Platform::Win3x => EisodosError::Runner("win3x_source_path not configured".to_string()),
+            Platform::Win9x => EisodosError::Runner("win9x_source_path not configured".to_string()),
             _ => EisodosError::Runner("source_path not configured".to_string()),
         })?;
         validate_games_root(games_root)?;

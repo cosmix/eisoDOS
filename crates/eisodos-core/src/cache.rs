@@ -144,6 +144,7 @@ mod tests {
             mt32_rom_dir: None,
             dosbox_path: None,
             win3x_source_path: None,
+            win9x_source_path: None,
         }
     }
 

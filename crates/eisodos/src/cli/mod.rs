@@ -17,6 +17,8 @@ pub enum PlatformFilter {
     Dos,
     #[value(name = "win3x")]
     Win3x,
+    #[value(name = "win9x")]
+    Win9x,
 }
 
 impl PlatformFilter {
@@ -25,6 +27,7 @@ impl PlatformFilter {
             PlatformFilter::All => true,
             PlatformFilter::Dos => platform == eisodos_core::Platform::Dos,
             PlatformFilter::Win3x => platform == eisodos_core::Platform::Win3x,
+            PlatformFilter::Win9x => platform == eisodos_core::Platform::Win9x,
         }
     }
 }
