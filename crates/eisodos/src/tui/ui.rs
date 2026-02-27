@@ -163,6 +163,9 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
                 eisodos_core::Platform::Win3x => {
                     Span::styled(" [W3x]", Style::default().fg(Color::Magenta))
                 }
+                eisodos_core::Platform::Win9x => {
+                    Span::styled(" [W9x]", Style::default().fg(Color::Cyan))
+                }
             };
 
             let line1 = if app.show_cached_only {
@@ -214,6 +217,7 @@ fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
         None => "All",
         Some(eisodos_core::Platform::Dos) => "DOS",
         Some(eisodos_core::Platform::Win3x) => "Win3x",
+        Some(eisodos_core::Platform::Win9x) => "Win9x",
     };
 
     let title_text = if app.show_cached_only {

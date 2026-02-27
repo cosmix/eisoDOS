@@ -8,12 +8,15 @@ pub enum Platform {
     Dos,
     #[serde(rename = "Windows 3x")]
     Win3x,
+    #[serde(rename = "Windows 9x")]
+    Win9x,
 }
 
 impl Platform {
     pub fn from_xml_str(s: &str) -> Self {
         match s {
             "Windows 3x" => Self::Win3x,
+            "Windows 9x" => Self::Win9x,
             _ => Self::Dos,
         }
     }
@@ -22,6 +25,7 @@ impl Platform {
         match self {
             Self::Dos => CollectionSource::exodos(),
             Self::Win3x => CollectionSource::win3x(),
+            Self::Win9x => CollectionSource::win9x(),
         }
     }
 }
@@ -31,6 +35,7 @@ impl fmt::Display for Platform {
         match self {
             Self::Dos => write!(f, "MS-DOS"),
             Self::Win3x => write!(f, "Windows 3x"),
+            Self::Win9x => write!(f, "Windows 9x"),
         }
     }
 }
@@ -62,6 +67,16 @@ impl CollectionSource {
             metadata_zip_name: "Content/!Win3Xmetadata.zip",
             game_data_prefix: "eXo/eXoWin3x",
             data_extraction_subdir: "eXoWin3x",
+        }
+    }
+
+    pub fn win9x() -> Self {
+        Self {
+            xml_filename: "xml/all/1994-1996.9x",
+            xml_zip_name: "Content/XOWin9xMetadata.zip",
+            metadata_zip_name: "Content/!Win9Xmetadata.zip",
+            game_data_prefix: "eXo/eXoWin9x",
+            data_extraction_subdir: "eXoWin9x",
         }
     }
 }

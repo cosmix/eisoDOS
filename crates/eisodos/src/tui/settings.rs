@@ -76,7 +76,7 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
         KeyCode::Enter => {
             let form = app.settings_form.as_mut().unwrap();
             // On the DOSBox field, open the picker if there are detected variants
-            if form.focused == 2 && !form.detected_dosbox.is_empty() {
+            if form.focused == 3 && !form.detected_dosbox.is_empty() {
                 form.dosbox_picking = true;
                 form.dosbox_pick_index = 0;
             }
@@ -114,7 +114,7 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Backspace => {
             let form = app.settings_form.as_mut().unwrap();
-            if form.focused == 2 {
+            if form.focused == 3 {
                 return Ok(false);
             }
             if form.cursor_pos > 0 {
@@ -129,7 +129,7 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Delete => {
             let form = app.settings_form.as_mut().unwrap();
-            if form.focused == 2 {
+            if form.focused == 3 {
                 return Ok(false);
             }
             let idx = form.focused;
@@ -145,7 +145,7 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             let form = app.settings_form.as_mut().unwrap();
             // DOSBox preference field is picker-only — auto-open picker on any char key
-            if form.focused == 2 {
+            if form.focused == 3 {
                 if !form.detected_dosbox.is_empty() {
                     form.dosbox_picking = true;
                     form.dosbox_pick_index = 0;
@@ -188,8 +188,8 @@ fn handle_dosbox_picker(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Enter => {
             if let Some((_, config_val)) = form.detected_dosbox.get(form.dosbox_pick_index) {
-                form.fields[2] = config_val.clone();
-                form.cursor_pos = form.fields[2].chars().count();
+                form.fields[3] = config_val.clone();
+                form.cursor_pos = form.fields[3].chars().count();
             }
             form.dosbox_picking = false;
             Ok(false)
@@ -330,8 +330,8 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
     }
 
     // DOSBox picker overlay
-    if form.dosbox_picking && form.focused == 2 && !form.detected_dosbox.is_empty() {
-        if let Some(dosbox_field_area) = field_areas.get(2) {
+    if form.dosbox_picking && form.focused == 3 && !form.detected_dosbox.is_empty() {
+        if let Some(dosbox_field_area) = field_areas.get(3) {
             render_dosbox_picker(f, form, *dosbox_field_area);
         }
     }

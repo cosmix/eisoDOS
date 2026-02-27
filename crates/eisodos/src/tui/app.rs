@@ -59,7 +59,7 @@ impl fmt::Display for SortOrder {
     }
 }
 
-pub(super) const SETTINGS_FIELD_COUNT: usize = 5;
+pub(super) const SETTINGS_FIELD_COUNT: usize = 6;
 
 pub(super) struct SettingsForm {
     pub fields: [String; SETTINGS_FIELD_COUNT],
@@ -76,9 +76,10 @@ impl SettingsForm {
         match index {
             0 => "eXoDOS Source Path",
             1 => "eXoWin3x Source Path",
-            2 => "Preferred DOSBox",
-            3 => "MT-32 ROM Dir (optional)",
-            4 => "DOSBox Path (optional)",
+            2 => "eXoWin9x Source Path",
+            3 => "Preferred DOSBox",
+            4 => "MT-32 ROM Dir (optional)",
+            5 => "DOSBox Path (optional)",
             _ => "",
         }
     }
@@ -99,15 +100,22 @@ impl SettingsForm {
                     "/path/to/eXoWin3x"
                 }
             }
-            2 => "press Enter to select",
-            3 => {
+            2 => {
+                if cfg!(target_os = "windows") {
+                    "Z:\\eXoWin9x"
+                } else {
+                    "/path/to/eXoWin9x"
+                }
+            }
+            3 => "press Enter to select",
+            4 => {
                 if cfg!(target_os = "windows") {
                     "C:\\Users\\you\\mt32-roms"
                 } else {
                     "/path/to/mt32/roms"
                 }
             }
-            4 => {
+            5 => {
                 if cfg!(target_os = "windows") {
                     "C:\\DOSBox-X\\dosbox-x.exe"
                 } else {
@@ -528,7 +536,8 @@ impl App {
         self.platform_filter = match self.platform_filter {
             None => Some(Platform::Dos),
             Some(Platform::Dos) => Some(Platform::Win3x),
-            Some(Platform::Win3x) => None,
+            Some(Platform::Win3x) => Some(Platform::Win9x),
+            Some(Platform::Win9x) => None,
         };
         self.filter_games();
     }
@@ -648,6 +657,11 @@ impl App {
             Platform::Win3x => self
                 .config
                 .resolved_win3x_root()
+                .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
+                .unwrap_or(false),
+            Platform::Win9x => self
+                .config
+                .resolved_win9x_root()
                 .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
                 .unwrap_or(false),
             _ => Self::check_games_root(&self.config),
@@ -822,6 +836,11 @@ impl App {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            self.config
+                .win9x_source_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             self.config.preferred_dosbox.clone().unwrap_or_default(),
             self.config
                 .mt32_rom_dir
@@ -879,35 +898,51 @@ impl App {
             old != new_val
         };
 
+        let win9x_changed = {
+            let old = self
+                .config
+                .win9x_source_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let new_val = form.fields[2].trim().to_string();
+            old != new_val
+        };
+
         self.config.source_path = new_source;
         self.config.win3x_source_path = if form.fields[1].trim().is_empty() {
             None
         } else {
             Some(PathBuf::from(form.fields[1].trim()))
         };
-        self.config.preferred_dosbox = if form.fields[2].trim().is_empty() {
+        self.config.win9x_source_path = if form.fields[2].trim().is_empty() {
             None
         } else {
-            Some(form.fields[2].trim().to_string())
+            Some(PathBuf::from(form.fields[2].trim()))
         };
-        self.config.mt32_rom_dir = if form.fields[3].trim().is_empty() {
+        self.config.preferred_dosbox = if form.fields[3].trim().is_empty() {
             None
         } else {
-            Some(PathBuf::from(form.fields[3].trim()))
+            Some(form.fields[3].trim().to_string())
         };
-        self.config.dosbox_path = if form.fields[4].trim().is_empty() {
+        self.config.mt32_rom_dir = if form.fields[4].trim().is_empty() {
             None
         } else {
             Some(PathBuf::from(form.fields[4].trim()))
         };
+        self.config.dosbox_path = if form.fields[5].trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(form.fields[5].trim()))
+        };
 
         self.config.save().context("Failed to save config")?;
 
-        if source_changed || win3x_changed || self.games.is_empty() {
+        if source_changed || win3x_changed || win9x_changed || self.games.is_empty() {
             // Source directories changed — invalidate the cached index so it
             // is rebuilt from the new XML sources rather than serving stale data
             // (e.g. a DOS-only cache when Win3x was just added).
-            if source_changed || win3x_changed {
+            if source_changed || win3x_changed || win9x_changed {
                 let _ = std::fs::remove_file(&self.config.index_path);
             }
             self.reload_games()?;
@@ -1097,6 +1132,7 @@ impl App {
 
         let games_root = match game.platform {
             Platform::Win3x => self.config.resolved_win3x_root(),
+            Platform::Win9x => self.config.resolved_win9x_root(),
             _ => self.config.resolved_games_root(),
         }
         .ok_or_else(|| anyhow::anyhow!("source_path not configured"))?;
@@ -1166,6 +1202,7 @@ impl App {
 
             let games_root = match game.platform {
                 Platform::Win3x => self.config.resolved_win3x_root(),
+                Platform::Win9x => self.config.resolved_win9x_root(),
                 _ => self.config.resolved_games_root(),
             }
             .ok_or_else(|| anyhow::anyhow!("source_path not configured"))?;
