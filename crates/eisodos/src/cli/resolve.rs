@@ -61,6 +61,9 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
             eisodos_core::resolver::DosboxVariant::Classic => {
                 pref_lower == "dosbox" || pref_lower == "classic"
             }
+            eisodos_core::resolver::DosboxVariant::EightySixBox => {
+                pref_lower == "86box" || pref_lower == "eightysixbox"
+            }
         });
         if !pref_matches {
             println!(

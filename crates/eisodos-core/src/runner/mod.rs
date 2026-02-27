@@ -1,6 +1,7 @@
 pub mod copy;
 pub mod dosbox_conf;
 pub mod dosbox_overrides;
+pub mod eighty_six_box_conf;
 pub mod launch;
 
 pub use copy::copy_game;
@@ -159,18 +160,23 @@ pub fn prepare_game(
 
     // Use the platform-appropriate games root for adapt_conf. Falls back to
     // cached_dir when source is unavailable (e.g. unmounted drive).
-    let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
-    let root_folder_normalized = root_folder.replace('\\', "/");
-    let game_source_dir = games_root_for_platform
-        .map(|root| root.join(&root_folder_normalized))
-        .unwrap_or_else(|| cached_dir.clone());
+    let conf_path = if game.platform == Platform::Win9x {
+        tracing::info!("Adapting 86Box configuration");
+        eighty_six_box_conf::adapt_cfg(&cached_dir)?
+    } else {
+        let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+        let root_folder_normalized = root_folder.replace('\\', "/");
+        let game_source_dir = games_root_for_platform
+            .map(|root| root.join(&root_folder_normalized))
+            .unwrap_or_else(|| cached_dir.clone());
 
-    tracing::info!("Adapting DOSBox configuration");
-    let conf_path = dosbox_conf::adapt_conf(
-        &game_source_dir,
-        &cached_dir,
-        config.mt32_rom_dir.as_deref(),
-    )?;
+        tracing::info!("Adapting DOSBox configuration");
+        dosbox_conf::adapt_conf(
+            &game_source_dir,
+            &cached_dir,
+            config.mt32_rom_dir.as_deref(),
+        )?
+    };
 
     Ok(PreparedGame {
         conf_path,
@@ -266,15 +272,21 @@ pub fn update_cached_confs(
             continue;
         };
 
-        let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
-        let root_folder_normalized = root_folder.replace('\\', "/");
-        let game_source_dir = games_root.join(&root_folder_normalized);
+        let update_result = if game.platform == Platform::Win9x {
+            eighty_six_box_conf::adapt_cfg(&cached_game.path)
+        } else {
+            let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+            let root_folder_normalized = root_folder.replace('\\', "/");
+            let game_source_dir = games_root.join(&root_folder_normalized);
 
-        match dosbox_conf::adapt_conf(
-            &game_source_dir,
-            &cached_game.path,
-            config.mt32_rom_dir.as_deref(),
-        ) {
+            dosbox_conf::adapt_conf(
+                &game_source_dir,
+                &cached_game.path,
+                config.mt32_rom_dir.as_deref(),
+            )
+        };
+
+        match update_result {
             Ok(_) => {
                 tracing::info!("Updated conf for '{}'", game.title);
                 updated += 1;
