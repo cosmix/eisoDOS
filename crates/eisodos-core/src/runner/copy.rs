@@ -883,6 +883,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
 
         let game = Game {
@@ -1004,6 +1005,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
 
         let game = Game {
@@ -1046,6 +1048,7 @@ mod tests {
             dosbox_path: None,
             win3x_source_path: None,
             win9x_source_path: None,
+            eighty_six_box_path: None,
         };
 
         let game = Game {
