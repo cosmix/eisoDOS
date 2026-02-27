@@ -4,14 +4,24 @@ use crate::EisodosError;
 use quick_xml::de::from_reader;
 use serde::Deserialize;
 use std::fs;
-use std::io::BufReader;
+use std::io::Cursor;
 use std::path::Path;
+
+/// Represents a single child element inside `<LaunchBox>`.
+/// Using `$value` + enum allows interleaved element types (e.g. `<Game>` and
+/// `<AlternateName>`) without triggering "duplicate field" errors.
+#[derive(Debug, Deserialize)]
+enum LaunchBoxItem {
+    Game(Box<GameXml>),
+    #[serde(other)]
+    Other,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename = "LaunchBox")]
 struct LaunchBoxXml {
-    #[serde(rename = "Game", default)]
-    games: Vec<GameXml>,
+    #[serde(rename = "$value", default)]
+    items: Vec<LaunchBoxItem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,12 +109,29 @@ impl TryFrom<GameXml> for Game {
 }
 
 pub fn parse_launchbox_xml(path: &Path) -> Result<Vec<Game>, EisodosError> {
-    let file = fs::File::open(path)?;
-    let reader = BufReader::new(file);
-    let launchbox: LaunchBoxXml = from_reader(reader)?;
+    let content = fs::read_to_string(path)?;
+
+    // Some XML files (e.g. eXoWin9x metadata) are "merge fragments" with no
+    // <?xml?> declaration and no <LaunchBox> root — they start directly with
+    // <Game> elements.  Wrap them so the deserializer sees a valid document.
+    let owned;
+    let xml = if content.contains("<LaunchBox") {
+        &content
+    } else {
+        owned = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<LaunchBox>\n{content}\n</LaunchBox>"
+        );
+        &owned
+    };
+
+    let launchbox: LaunchBoxXml = from_reader(Cursor::new(xml.as_bytes()))?;
 
     let mut games = Vec::new();
-    for (idx, game_xml) in launchbox.games.into_iter().enumerate() {
+    let game_xmls = launchbox.items.into_iter().filter_map(|item| match item {
+        LaunchBoxItem::Game(g) => Some(*g),
+        _ => None,
+    });
+    for (idx, game_xml) in game_xmls.enumerate() {
         match Game::try_from(game_xml) {
             Ok(game) => games.push(game),
             Err(err) => {
@@ -445,5 +472,34 @@ mod tests {
         assert_eq!(games[1].id, "good-001");
         assert_eq!(games[1].max_players, Some(2));
         assert_eq!(games[1].rating, Some(4.0));
+    }
+
+    #[test]
+    fn test_parse_rootless_xml_fragment() {
+        // Simulates eXoWin9x metadata: no <?xml?> declaration, no <LaunchBox>
+        // root, and <AlternateName> elements mixed in with <Game> elements.
+        let xml = r#"<Game>
+    <ID>win9x-001</ID>
+    <Title>Age of Empires</Title>
+    <Platform>Windows 9x</Platform>
+  </Game>
+  <AlternateName>
+    <GameID>win9x-001</GameID>
+    <AlternateName>AoE</AlternateName>
+  </AlternateName>
+  <Game>
+    <ID>win9x-002</ID>
+    <Title>StarCraft</Title>
+    <Platform>Windows 9x</Platform>
+  </Game>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].id, "win9x-001");
+        assert_eq!(games[0].title, "Age of Empires");
+        assert_eq!(games[1].id, "win9x-002");
+        assert_eq!(games[1].title, "StarCraft");
     }
 }

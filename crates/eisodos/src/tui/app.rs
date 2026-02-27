@@ -367,6 +367,7 @@ pub struct App {
     pub(super) screen: Screen,
     pub(super) settings_form: Option<SettingsForm>,
     pub(super) config_editor: Option<ConfigEditorState>,
+    pending_reload: bool,
     matcher: Matcher,
 }
 
@@ -401,6 +402,7 @@ impl App {
             screen: Screen::Main,
             settings_form: None,
             config_editor: None,
+            pending_reload: false,
             matcher: Matcher::new(Config::DEFAULT),
         };
 
@@ -429,6 +431,17 @@ impl App {
             if needs_render {
                 terminal.draw(|f| super::ui::draw(f, self))?;
                 needs_render = false;
+            }
+
+            if self.pending_reload {
+                self.pending_reload = false;
+                if let Err(e) = self.reload_games() {
+                    self.message = Some(format!("Reload failed: {e}"));
+                } else if self.message.as_deref() == Some("Loading game indices\u{2026}") {
+                    self.message = Some("Settings saved.".to_string());
+                }
+                needs_render = true;
+                continue;
             }
 
             if self.should_quit {
@@ -938,18 +951,25 @@ impl App {
 
         self.config.save().context("Failed to save config")?;
 
-        if source_changed || win3x_changed || win9x_changed || self.games.is_empty() {
+        let needs_reload =
+            source_changed || win3x_changed || win9x_changed || self.games.is_empty();
+
+        if needs_reload {
             // Source directories changed — invalidate the cached index so it
             // is rebuilt from the new XML sources rather than serving stale data
             // (e.g. a DOS-only cache when Win3x was just added).
             if source_changed || win3x_changed || win9x_changed {
                 let _ = std::fs::remove_file(&self.config.index_path);
             }
-            self.reload_games()?;
+            // Defer the reload so one render frame shows the loading message
+            // before the blocking XML parse begins.
+            self.pending_reload = true;
+            self.message = Some("Loading game indices\u{2026}".to_string());
+        } else {
+            self.message = Some("Settings saved.".to_string());
         }
-        self.dosbox = resolve(&self.config);
 
-        self.message = Some("Settings saved.".to_string());
+        self.dosbox = resolve(&self.config);
         self.close_settings();
         Ok(())
     }
@@ -1279,6 +1299,7 @@ mod tests {
             screen: Screen::Main,
             settings_form: None,
             config_editor: None,
+            pending_reload: false,
             matcher: Matcher::new(Config::DEFAULT),
         }
     }
