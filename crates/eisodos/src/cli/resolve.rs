@@ -7,19 +7,20 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
     let all_dosbox = resolver::resolve_all(config);
 
     if all_dosbox.is_empty() {
-        println!("No DOSBox installations found.");
+        println!("No emulator installations found.");
         println!();
         println!("Please install one of:");
-        println!("  - DOSBox-X (recommended): https://dosbox-x.com");
+        println!("  - DOSBox-X (recommended for DOS): https://dosbox-x.com");
         println!("  - DOSBox Staging: https://dosbox-staging.github.io");
         println!("  - DOSBox: https://www.dosbox.com");
+        println!("  - 86Box (for Windows 9x games): https://86box.net");
         return Ok(());
     }
 
     let selected = resolver::resolve(config);
 
     println!("\n{}", SEPARATOR);
-    println!("DOSBox Installations");
+    println!("Emulator Installations");
     println!("{}", SEPARATOR);
     println!();
 
@@ -77,6 +78,7 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
         }
     } else if config.dosbox_path.is_none() {
         println!("No preferred DOSBox set (using priority: DOSBox-X > Staging > Classic)");
+        println!("Note: Windows 9x games automatically prefer 86Box when available.");
     }
 
     println!();
