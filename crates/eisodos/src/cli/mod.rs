@@ -78,6 +78,8 @@ pub enum CacheCommand {
     Clear,
     /// Re-adapt DOSBox configurations for all cached games
     Update,
+    /// Remove cached Win3.1/Win9x shared base files (VHD parents)
+    ClearBases,
 }
 
 pub fn execute(command: Command, config: &EisodosConfig) -> Result<()> {

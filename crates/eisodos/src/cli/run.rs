@@ -16,11 +16,13 @@ pub fn execute(
             anyhow::anyhow!("Game not found: '{}' (with platform filter)", game_query)
         })?;
 
-    let dosbox = resolver::resolve_for_platform(config, game.platform).ok_or_else(|| {
+    // Pre-check: ensure some emulator is available for this platform before
+    // doing any expensive work (file extraction, etc.).
+    resolver::resolve_for_platform(config, game.platform).ok_or_else(|| {
         if game.platform == Platform::Win9x {
             anyhow::anyhow!(
-                "No 86Box installation found for Windows 9x game.\n\
-                 Install 86Box or set eighty_six_box_path in config."
+                "No emulator found for Windows 9x game.\n\
+                 Install 86Box or DOSBox-X, or set paths in config."
             )
         } else {
             anyhow::anyhow!(
@@ -32,12 +34,26 @@ pub fn execute(
         }
     })?;
 
+    // Win9x games that ship an 86Box .cfg will fail after the (expensive) prepare
+    // step if 86Box isn't installed. Warn up front instead of letting the user
+    // pay for extraction/VHD copy only to hit a late failure. Not a hard error:
+    // some Win9x games ship a DOSBox-X .conf and still work via fallback.
+    let has_86box =
+        resolver::resolve_variant(config, resolver::DosboxVariant::EightySixBox).is_some();
+    if game.platform == Platform::Win9x && !has_86box {
+        eprintln!(
+            "WARNING: 86Box not found. If '{}' ships an 86Box config, launching it will fail \
+             after preparation. Set eighty_six_box_path in the config or install 86Box.",
+            game.title
+        );
+    }
+
     let cache_manager = CacheManager::new(config);
     if !cache_manager.is_cached(game) {
         println!("Downloading '{}'...", game.title);
     }
 
-    let progress_cb = |current: usize, total: usize| {
+    let progress_cb = |current: usize, total: usize, _bytes: u64, _total_bytes: u64| {
         eprint!("\rExtracting: {}/{} files", current, total);
         if current == total {
             eprintln!();
@@ -45,6 +61,15 @@ pub fn execute(
     };
     let prepared =
         runner::prepare_game(game, config, Some(&progress_cb)).context("Failed to prepare game")?;
+
+    // Resolve the specific emulator based on the variant detected during preparation.
+    let dosbox = resolver::resolve_variant(config, prepared.emulator_variant).ok_or_else(|| {
+        anyhow::anyhow!(
+            "No {} installation found for '{}'",
+            prepared.emulator_variant,
+            game.title
+        )
+    })?;
 
     println!("Running '{}' with {}...", game.title, dosbox.variant);
     let status = runner::launch_game(&prepared, &dosbox).context("Failed to launch game")?;

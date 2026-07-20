@@ -82,6 +82,36 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
                 .context("Failed to update cached configurations")?;
             println!("Updated {} cached game configuration(s).", updated);
         }
+        CacheCommand::ClearBases => {
+            let size = cache_manager
+                .bases_size()
+                .context("Failed to calculate base files size")?;
+
+            if size == 0 {
+                println!("No cached base files found.");
+                return Ok(());
+            }
+
+            print!(
+                "Remove cached Win3.1/Win9x base files ({})? [y/N]: ",
+                format_bytes(size)
+            );
+            io::stdout().flush()?;
+
+            let mut input = String::new();
+            io::stdin().read_line(&mut input)?;
+
+            if input.trim().eq_ignore_ascii_case("y") || input.trim().eq_ignore_ascii_case("yes") {
+                cache_manager
+                    .clear_bases()
+                    .context("Failed to clear base files")?;
+                println!(
+                    "Base files removed. They will be re-extracted on next Win9x/Win3x game launch."
+                );
+            } else {
+                println!("Cancelled");
+            }
+        }
     }
 
     Ok(())
