@@ -280,7 +280,7 @@ Two-crate workspace:
 
 ## Known Limitations
 
-- The TUI clones the full game list into memory. For 7,600+ games this is acceptable but could be optimized.
+- The TUI holds the full merged game list (DOS + Win3x + Win9x) in memory for the session. Acceptable at the current catalog size (~9,000 games) but not index-backed.
 - MT-32/SoundFont paths (.\mt32\) in some DOSBox configs may not resolve if the shared MT-32 files are not in the game cache.
 - Win9x launches copy (or CoW-reflink, on filesystems that support it) a shared parent VHD into a per-game child VHD every launch. On non-CoW filesystems (e.g. ext4) this is a ~350-450 MB copy per launch, adding a few seconds of I/O.
 

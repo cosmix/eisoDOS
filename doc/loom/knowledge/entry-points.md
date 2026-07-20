@@ -1,9 +1,8 @@
 # Entry Points
 
 > Key files agents should read first to understand the codebase.
-> This file is append-only - agents add discoveries, never delete.
-
-(Add entry points as you discover them)
+> Keep this file current: update an entry in place when it changes; do not append historical
+> narratives. Historical lessons belong in mistakes.md.
 
 ## Binary Entry Point
 
@@ -20,10 +19,13 @@
 
 ## Key Module Entry Points
 
-- `catalog/mod.rs` — Re-exports Game, will re-export GameIndex, parse functions
-- `resolver/mod.rs` — `resolve()` and `resolve_all()` for DOSBox discovery
-- `runner/mod.rs` — `run_game()` lifecycle orchestration
-- `config.rs` — `EisodosConfig::load()`, `save()`, `config_path()`
+- `catalog/mod.rs` — Re-exports `Game`, `Platform`, `CollectionSource`, `GameIndex`,
+  `SearchResult`, `parse_launchbox_xml`; also `resolve_xml_path`/`resolve_xml_path_for`
+- `resolver/mod.rs` — `resolve()`/`resolve_all()` (DOSBox discovery), `resolve_for_platform()`
+  and `resolve_variant()` (platform/variant-aware resolution, including 86Box)
+- `runner/mod.rs` — `prepare_game()` (copy + adapt + detect emulator) and `run_game()`
+  (lifecycle orchestration)
+- `config.rs` — `EisodosConfig::load()`, `save()`, `config_path()`, `load_index()`
 - `cache.rs` — `CacheManager::new(config)` for cache operations
 
 ## CLI Entry Points

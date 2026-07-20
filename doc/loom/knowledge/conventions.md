@@ -1,9 +1,9 @@
 # Coding Conventions
 
 > Discovered coding conventions in the codebase.
-> This file is append-only - agents add discoveries, never delete.
-
-(Add conventions as you discover them)
+> Keep this file current: describe the convention as it exists today. Update an entry in place
+> when the convention changes; do not append dated "correction" notes. Historical lessons belong
+> in mistakes.md.
 
 ## Language & Edition
 
@@ -32,8 +32,10 @@
 
 ## Platform Conditionals
 
-- `#[cfg(target_os = "macos")]` for macOS-specific resolver module
-- No Windows-specific code
+- `#[cfg(target_os = "linux")]` — native/flatpak/snap resolver probes
+- `#[cfg(target_os = "macos")]` — `.app` bundle / Homebrew resolver probes
+- `#[cfg(target_os = "windows")]` — Program Files / PATH resolver probes
+- eisodos targets Linux, macOS, and Windows (see README.md)
 
 ## Naming
 

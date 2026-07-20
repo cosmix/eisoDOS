@@ -1,316 +1,216 @@
 # Architectural Patterns
 
 > Discovered patterns in the codebase that help agents understand how things work.
-> This file is append-only - agents add discoveries, never delete.
+> Keep this file current: describe the pattern as it exists today. Update an entry in place when
+> the implementation changes; do not append dated "correction"/"hardening pass" sections narrating
+> what used to be true. Historical lessons belong in mistakes.md.
 
-(Add patterns as you discover them)
+## DOSBox/86Box Resolution — Enum Dispatch
 
-## DOSBox Resolution — Enum Dispatch
+`DosboxVariant` enum: `DosboxX`, `Staging`, `Classic` (DOS/Win3x), `EightySixBox` (Win9x), each
+with a `Display` impl. Resolver modules (`native`, `flatpak`, `snap`, `macos`, `windows`) each
+return `Vec<ResolvedDosbox>`; `resolve()` collects all and applies priority: `dosbox-x >
+dosbox-staging > dosbox`, and within each, `native > flatpak > snap` on Linux (`native` only, plus
+the macOS/Windows-specific probe, on those platforms). Config override via `preferred_dosbox`.
 
-DosboxVariant enum (DosboxX, Staging, Classic) with Display impl.
-Each resolver module (native, flatpak, snap, macos) returns Vec<ResolvedDosbox>.
-Orchestrator collects all, applies priority: dosbox-x > dosbox-staging > dosbox, native > flatpak > snap.
-Config override via preferred_dosbox field.
+`resolve_for_platform(config, platform)` extends this with platform awareness: Win9x prefers
+86Box (check `eighty_six_box_path` config, then auto-discover), falling back to DOSBox-X; DOS/Win3x
+delegate to `resolve()`. `resolve_variant(config, variant)` is the post-`prepare_game` counterpart:
+after `prepare_game()` detects which config file (and therefore which emulator) a game uses,
+`EightySixBox` checks the explicit config path then auto-discovers, and any DOSBox variant
+delegates to `resolve()`. Used by both CLI and TUI after `prepare_game` returns
+`emulator_variant`.
+
+Launch command building branches on variant: `EightySixBox` → `86Box --vmpath dir --config file
+--noconfirm`; DOSBox variants → `dosbox -conf file`.
 
 ## Fuzzy Search — nucleo-matcher
 
-nucleo-matcher (powers helix editor) for sub-millisecond fuzzy matching across 7,600+ game titles.
-GameIndex holds Vec<Game>, search() returns ranked results with match scores.
+nucleo-matcher (powers the helix editor) for sub-millisecond fuzzy matching across the full
+catalog (~9,000 titles). `GameIndex` holds `Vec<Game>`; `search()`/`indexed_search()` return
+ranked results with match scores. The TUI's `App` builds its `Matcher` once at startup and reuses
+it across keystrokes rather than recreating it per search.
 
 ## Index Caching — bincode v2
 
-GameIndex serialized with bincode for instant startup (<100ms for 7,600+ games).
-Cache invalidation: mtime comparison between XML source and cached index.bin.
-load_or_build() pattern: check cache freshness, rebuild if stale.
+`GameIndex` is bincode-serialized for fast startup. Cache invalidation compares the XML source's
+mtime against the cached `index.bin`. `load_or_build()` checks cache freshness and rebuilds from
+XML if stale; if the cached bytes fail to decode (corruption), it logs a warning and rebuilds from
+XML rather than erroring out, overwriting the corrupt cache.
 
 ## Configuration — Builder/Default Pattern
 
-EisodosConfig with Default impl providing XDG paths.
-load() reads TOML or creates default. save() writes back.
-First-run: creates config with empty source_path, user must configure.
+`EisodosConfig` has a `Default` impl providing XDG paths. `load()` reads TOML or creates a default;
+`save()` writes back. A first run creates a config with an empty `source_path`, which the user must
+then point at a collection.
 
 ## TUI Architecture — ratatui Event Loop
 
-Single-threaded event loop: poll crossterm events → handle input → draw frame.
-App struct holds all state. Type-to-filter: immediate nucleo search on every keypress.
-Temporarily exit TUI for game launch, re-enter on return.
+Single-threaded event loop: poll crossterm events → handle input → draw frame. `App` holds all
+state, including the full loaded `Vec<Game>` (see architecture.md's "Configuration & Source
+Resolution" for how it's loaded). Type-to-filter runs an immediate nucleo search on every keypress.
+The TUI temporarily exits (dropping the alternate screen) for game launch and re-enters on return,
+forcing `terminal.clear()` via `needs_redraw` so a corrupted terminal state doesn't bleed through.
+
+Selection uses `ratatui::widgets::ListState`, which manages both the selected index and the
+viewport scroll offset automatically via `StatefulWidget::render()`.
 
 ## Workspace Structure
 
-Two-crate workspace: eisodos-core (library with thiserror errors) and eisodos (binary with anyhow). Clean separation: core has no UI dependencies, binary imports core.
+Two-crate workspace: `eisodos-core` (library, `thiserror` errors, no UI deps) and `eisodos`
+(binary, `anyhow`, clap CLI + ratatui TUI). Clean separation: core has no UI dependencies, binary
+imports core.
 
 ## Error Handling Pattern
 
-- eisodos-core: Custom EisodosError enum with thiserror, #[from] for io::Error and quick_xml::DeError
-- eisodos binary: Uses anyhow::Result for CLI error presentation with .context() for wrapping
-
-## DOSBox Resolution Priority
-
-DosboxX > Staging > Classic, and within each: native > flatpak > snap. Configurable via preferred_dosbox in config.
+- `eisodos-core`: `EisodosError` enum with `thiserror`, `#[from]` for `io::Error` and
+  `quick_xml::DeError`
+- `eisodos` binary: `anyhow::Result` for CLI error presentation, `.context()` for wrapping
 
 ## Security Patterns
 
-- Zip extraction: Use enclosed_name() for zip slip protection (skip entries returning None)
-- Copy operations: Use WalkDir::follow_links(false) to prevent symlink attacks
-- Cache operations: Validate game_id has no path separators before constructing paths
-- Unix permissions from archives: Mask to 0o0755 to strip setuid/setgid bits
+- Zip extraction: use `enclosed_name()` for zip-slip protection (skip entries returning `None`)
+- Copy operations: use `WalkDir::follow_links(false)` to prevent symlink attacks
+- Cache operations: validate `game_id` has no path separators before constructing paths
+- Unix permissions from archives: mask to `0o0755` to strip setuid/setgid bits
+- Outward-facing writes derived from adapted config (e.g. Win9x child-VHD creation in `vhd.rs`) get
+  their own `ensure_within(base_dir, dest)` bounds check (canonicalize + `starts_with`) rather than
+  trusting the upstream config sanitizer alone
 
 ## DOSBox Configuration Adaptation
 
 ### Windows to Linux Path Conversion
+
 - dosbox.conf files use Windows-style relative paths: `.\eXoDOS\kyra1`
-- Mount commands can be QUOTED or UNQUOTED:
-  - `mount c .\eXoDOS\kyra1` (unquoted)
-  - `imgmount d ".\path\file.cue"` (quoted)
-- Both forms must be rewritten for Linux compatibility
-- DOSBox working directory must be the cached game root so relative paths resolve
+- Mount commands can be quoted (`imgmount d ".\path\file.cue"`) or unquoted (`mount c
+  .\eXoDOS\kyra1`) — both forms are rewritten
+- DOSBox's working directory is set to the cached game root so relative paths resolve
 
 ### Path Rewriting Rules
-- Convert Windows backslashes to forward slashes
-- Preserve quoting: `".\path"` → `"./path"`, unquoted `.\path` → `./path`
-- Handle `[midi]` section paths: `.\mt32\` → `./mt32/`
+
+- Convert Windows backslashes to forward slashes; preserve quoting
+- Leading `../` traversal is stripped; interior `Component::ParentDir` is rejected/neutralized
+  (`Path::components().any(|c| matches!(c, Component::ParentDir))`, checked after stripping
+  leading `../`)
+- Absolute (`/…`) and drive-letter (`C:…`) paths are redirected into the cached game dir
+  (`dosbox_conf.rs::rewrite_path_token`) rather than passed through — this and the interior-
+  traversal check together confine every mount path to the cached dir
+- `[midi]` section paths: `.\mt32\` → `./mt32/`
+
+The same three protections (leading-traversal strip, interior-traversal rejection, absolute/drive
+rejection) apply to the 86Box `.cfg` adapter (`eighty_six_box_conf.rs::rewrite_value`), which
+blanks absolute/drive paths to `""` instead of redirecting them. Both adapters fully confine mount
+paths to the cached game dir; they just differ in how they neutralize the absolute-path case.
+`eighty_six_box_conf.rs`'s path-key matching (`is_path_key`) is hand-rolled `strip_prefix`/`find`/
+`split_at` logic, not a regex — the workspace has no `regex` crate dependency.
 
 ## Game Copy Pipeline
 
 ### Two-Stage Extraction
-Metadata and game data extraction are INDEPENDENT operations:
-1. **Metadata extraction**: From `!DOSmetadata.zip` → `{cache_dir}/games/{game_id}/` (dosbox.conf, .bat)
-2. **Game data extraction**: From `eXo/eXoDOS/{bat_stem}.zip` → `{cache_dir}/games/{game_id}/eXoDOS/`
+
+Metadata and game data extraction are independent operations:
+1. **Metadata extraction**: from `!DOSmetadata.zip` (or the Win3x/Win9x equivalent) →
+   `{cache_dir}/games/{game_id}/`
+2. **Game data extraction**: from `eXo/eXoDOS/{bat_stem}.zip` (or platform equivalent) →
+   `{cache_dir}/games/{game_id}/eXoDOS/`
 
 ### Critical Invariants
-- Cache-hit check must NOT prevent game data extraction
-- Metadata cached ≠ game data cached
-- Game data goes to `{cached_dir}/eXoDOS/` subdirectory (not root) for path compatibility
-- `extract_game_data_zip()` must be idempotent (check before extracting)
+
+- A metadata cache hit must not prevent game-data extraction, and vice versa
+- Game data goes to a `{cached_dir}/<CollectionData>/` subdirectory (not root) for path
+  compatibility with the conf's relative paths
+- `extract_game_data_zip()` is idempotent (checks before extracting)
 
 ### Bat Stem Matching
-- Game data zip names match the bat filename from `<ApplicationPath>`, not `<Title>`
-- Extract bat_stem: `eXo\eXoDOS\!dos\Legend of Kyrandia Book 1 (1992)\Legend of Kyrandia Book 1 (1992).bat`
-  → bat_stem = "Legend of Kyrandia Book 1 (1992)"
-- Look for zip at `{games_root}/eXo/eXoDOS/{bat_stem}.zip`
+
+Game data zip names match the bat filename from `<ApplicationPath>`, not `<Title>` — e.g.
+`eXo\eXoDOS\!dos\Legend of Kyrandia Book 1 (1992)\Legend of Kyrandia Book 1 (1992).bat` → zip at
+`{games_root}/eXo/eXoDOS/Legend of Kyrandia Book 1 (1992).zip`.
 
 ## TUI Logging Isolation
 
-### Problem: Tracing Corrupts Rendering
-- Default tracing output goes to stderr
-- stderr output bleeds through ratatui's terminal UI
-- Log messages corrupt the visual layout
+`tracing` output goes to stderr by default, which collides with ratatui's terminal rendering. In
+TUI mode, `tracing_subscriber::fmt().with_writer()` redirects logging to
+`~/.cache/eisodos/eisodos.log` instead; CLI mode keeps stderr for immediate feedback.
 
-### Solution: File-Based Logging
-- When in TUI mode, redirect tracing to log file: `~/.cache/eisodos/eisodos.log`
-- CLI mode can still use stderr for immediate feedback
-- Use `tracing_subscriber::fmt().with_writer()` to redirect output
+## TUI Input Handling — Type-to-Search
 
-### Terminal State Management
-- After launching a game, terminal state may be corrupted
-- When re-entering TUI, set `needs_redraw = true` to force `terminal.clear()`
-- Ensures clean rendering after external process returns
+All typing goes directly to the search query; there is no separate "search mode". Modifier keys
+handle actions (`Ctrl+D` details, `Ctrl+Q`/`Esc` quit); backspace clears a character; arrow keys
+navigate the (already-filtered) list.
 
-## TUI Input Handling
+## TUI Visual Elements
 
-### Type-to-Search Pattern
-- All typing goes directly to search query
-- No special "search mode" needed
-- Use modifier keys for actions:
-  - `Ctrl+D` for details
-  - `Ctrl+Q` or `Esc` to quit
-- Backspace to clear search
-- Arrow keys for navigation
-
-## TUI List Scrolling with ListState
-
-### Problem: Selection Without Viewport Scrolling
-- Initial implementation tracked selected index but didn't update viewport
-- Selected item could move offscreen, invisible to user
-
-### Solution: ratatui ListState
-- Use `ratatui::widgets::ListState` to manage both selection and viewport
-- Call `list_state.select(Some(index))` to update selection
-- ratatui automatically scrolls viewport to keep selection visible
-- `StatefulWidget::render()` updates scroll position based on ListState
-
-### Implementation Pattern
-```rust
-let mut list_state = ListState::default();
-list_state.select(Some(selected_index));
-frame.render_stateful_widget(list_widget, area, &mut list_state);
-```
-
-## TUI Visual Enhancements
-
-### ASCII Logo Header
-- Displays "eisodos" ASCII art logo at top of TUI
-- Uses ratatui Paragraph widget for multiline text
-- Improves visual identity and polish
-
-### DOSBox Status Display
-- Shows DOSBox installation details in status bar:
-  - Variant (dosbox-x, dosbox-staging, dosbox)
-  - Installation kind (native, flatpak, snap)
-  - Full path to executable
-- Format: `DOSBox: {variant} ({kind}) at {path}`
-- Helps users verify correct DOSBox installation detected
+- ASCII "eisodos" logo header via a ratatui `Paragraph` widget
+- Status bar shows the detected DOSBox/86Box installation as `{variant} ({kind}) at {path}`
+  (variant: dosbox-x/staging/dosbox/86box; kind: native/flatpak/snap)
 
 ## CollectionSource Pattern
 
-### Overview
 All collection-specific paths (XML filenames, zip names, data prefixes) are centralized in
-`CollectionSource` factory methods (`exodos()` and `win3x()`). The `Platform` enum dispatches
-to the correct source via `platform.collection_source()`.
+`CollectionSource` factory methods (`exodos()`, `win3x()`, `win9x()`). `Platform` dispatches to the
+correct source via `platform.collection_source()`.
 
-### Key Rule
-NEVER hardcode eXoDOS/eXoWin3x paths outside `CollectionSource`. All code must go through:
-- `game.platform.collection_source()` for per-game context
-- `CollectionSource::win3x()` or `CollectionSource::exodos()` for platform-level context
+**Rule**: never hardcode eXoDOS/eXoWin3x/eXoWin9x paths outside `CollectionSource`. Go through
+`game.platform.collection_source()` for per-game context, or `CollectionSource::exodos()` /
+`::win3x()` / `::win9x()` for platform-level context.
 
-### Multi-Source Index Loading
-Use `config.load_index()` (not `resolve_xml_path` + `load_or_build`) to get a merged index
-containing both DOS and Win3x games. All UI entry points (TUI, CLI) must use this method.
-
-### Platform-Aware Root Resolution
-Use `runner::resolved_root_for_platform()` or match on `game.platform` to get the correct
-games root (`resolved_games_root()` for DOS, `resolved_win3x_root()` for Win3x).
+Use `config.load_index()` (not `resolve_xml_path` + `load_or_build` directly) to get a merged
+index across all configured collections — every UI entry point (TUI, CLI) goes through this.
+Use `runner::resolved_root_for_platform()` (or match on `game.platform`) to get the matching games
+root (`resolved_games_root()` / `resolved_win3x_root()` / `resolved_win9x_root()`).
 
 ## Nested Zip Extraction Pattern (Win9x)
 
-Win9x parent VHDs use a nested-zip pattern (utilWin9x.zip -> EXTWin9x.zip -> parent/*.vhd).
-`extract_inner_zip()` reads inner zip to memory, writes to tempdir, then extracts via `extract_vhd_parents_from_zip()`.
-Tempdir is RAII-cleaned on failure. All extractions use `enclosed_name()` for zip-slip protection.
+Win9x parent VHDs use a nested-zip layout: `utilWin9x.zip` → `EXTWin9x.zip` → `parent/*.vhd`.
+`extract_inner_zip()` reads the inner zip to memory, writes it to a tempdir, then extracts via
+`extract_vhd_parents_from_zip()`. The tempdir is RAII-cleaned on failure. All extraction steps use
+`enclosed_name()` for zip-slip protection.
 
 ## Year-Based Game Data Resolution
 
-`resolve_zip_path()` implements a two-phase search:
-1. Check top-level: `{data_dir}/{stem}.zip` (fast path for DOS/Win3x)
-2. Fallback: search one level of subdirectories (year dirs like `1998/` for Win9x)
-Backwards-compatible - existing DOS/Win3x zips always hit the fast path.
+`resolve_zip_path()` is a two-phase search: check the top-level `{data_dir}/{stem}.zip` first (fast
+path for DOS/Win3x), then fall back to searching one level of subdirectories (year dirs like
+`1998/` for Win9x). Existing DOS/Win3x zips always hit the fast path.
 
 ## 86Box Config Adaptation (vs DOSBox Conf Rewriting)
 
-### Key Difference from DOSBox
-DOSBox conf rewriting operates on [autoexec] commands (MOUNT, IMGMOUNT, VHDMAKE) — line-by-line command parsing. 86Box config adaptation operates on INI key=value pairs in hardware sections ([Hard disks], [Floppy and CD-ROM drives]) — simpler regex-based rewriting.
+DOSBox conf rewriting operates on `[autoexec]` commands (MOUNT, IMGMOUNT, VHDMAKE) — line-by-line
+command parsing. 86Box config adaptation operates on INI `key=value` pairs in hardware sections
+(`[Hard disks]`, `[Floppy and CD-ROM drives]`) via hand-rolled key matching (see "DOSBox
+Configuration Adaptation" above for the shared security model).
 
-### 86Box Path Rewriting Rules
-1. Bare VHD names (e.g., W98-C.vhd): Known runtime VHD names are left as-is (passthrough). A child VHD is created at `<game_dir>/<bare_name>` before launch by `vhd::create_child_vhds()`, so 86Box resolves them via `--vmpath`.
-2. Relative paths with parent-dir traversal: Strip all leading dot-dot components, result is path relative to cached dir
-3. Backslash normalization: Convert backslashes to forward slashes in all paths
-4. Case-insensitive matching: Parent VHD names matched case-insensitively
+`find_cfg_file(dir)` locates the `.cfg` file (prefers `Play.cfg`, skips `86box_adapted.cfg`).
+`adapt_cfg(cached_dir)` reads it, rewrites path keys, and writes `86box_adapted.cfg`.
 
-### Config Adapter Pattern
-find_cfg_file(dir) locates .cfg file (prefer Play.cfg, skip 86box_adapted.cfg)
-adapt_cfg(cached_dir) reads, rewrites path keys, writes 86box_adapted.cfg
-
-Key regex for path-bearing keys: ^(hdd_\d+_fn|cdrom_\d+_image_path|fdd_\d+_fn)\s*=\s*(.+)$
-
-## Platform-Aware Emulator Resolution
-
-### Pattern: resolve_for_platform(config, platform)
-Extends the existing DOSBox-only resolve() with platform awareness:
-- Win9x: prefer 86Box (check config path, then discover), fall back to DOSBox-X
-- DOS / Win3x: delegate to existing DOSBox resolve() logic
-- Explicit config override via eighty_six_box_path (like preferred_dosbox for DOSBox)
-
-### Pattern: resolve_variant(config, variant)
-Post-prepare variant-specific resolution. After `prepare_game()` detects the config type:
-- `EightySixBox` → check explicit config path, then auto-discover 86Box
-- Any DOSBox variant → delegate to standard `resolve()` (DosboxX > Staging > Classic)
-
-Used by CLI and TUI after prepare_game returns the detected emulator_variant.
-
-### Emulator Variant Dispatch in Launch Command
-
-The DosboxVariant enum gains EightySixBox variant. Launch command building branches:
-- EightySixBox: 86Box --vmpath dir --config file --noconfirm
-- DOSBox variants: dosbox -conf file (existing behavior, unchanged)
-
-This follows the existing enum dispatch pattern (match on variant, build args).
+Bare VHD names (e.g. `W98-C.vhd`) are left as-is by the adapter — a child VHD is created at
+`<game_dir>/<bare_name>` by `vhd::create_child_vhds()` before launch, and 86Box resolves it via
+`--vmpath`.
 
 ## Mixed Emulator Routing for Win9x
 
-### Pattern: Config-Type Detection
-eXoWin9x uses TWO emulators — 86Box (.cfg files) and DOSBox-X (.conf files).
-Detection: `find_cfg_file()` → found = 86Box path, not found = DOSBox-X path.
+eXoWin9x games use two emulators depending on which config file they ship. Detection:
+`find_cfg_file()` succeeds → 86Box path; fails → DOSBox-X path.
 
-### Win9x Launch Pipeline (86Box path)
-1. `prepare_game()` calls `find_cfg_file()` → found
-2. `adapt_cfg()` rewrites paths in 86Box INI config
-3. `vhd::create_child_vhds()` creates differencing child VHD (qemu-img, fallback to copy)
-4. `resolve_variant(config, EightySixBox)` finds 86Box installation
-5. Launch: `86Box --vmpath <game_dir> --config <adapted.cfg> --noconfirm`
+**86Box path**: `prepare_game()` → `adapt_cfg()` rewrites the INI config → `vhd::create_child_vhds()`
+creates the differencing child VHD → `resolve_variant(config, EightySixBox)` finds 86Box → launch
+`86Box --vmpath <game_dir> --config <adapted.cfg> --noconfirm`.
 
-### Win9x Launch Pipeline (DOSBox-X path)
-1. `prepare_game()` calls `find_cfg_file()` → fails (no .cfg)
-2. `adapt_conf()` rewrites DOSBox conf as normal
-3. `resolve_variant(config, DosboxX)` finds DOSBox-X installation
-4. Launch: `dosbox-x -conf <adapted.conf>`
+**DOSBox-X path**: `prepare_game()` → `find_cfg_file()` fails → `dosbox_conf::adapt_conf_win9x()`
+rewrites the conf (forcing Win9x-specific overrides) → `vhd::preexecute_vhdmake()` copies the
+parent VHD to the child path on the host and `REM`s out the conf's own `vhdmake` line (DOSBox-X's
+built-in vhdmake produces broken parent-locator paths on Linux) → `resolve_variant(config,
+DosboxX)` → launch `dosbox-x -conf <adapted.conf>`.
 
-### Child VHD Creation (vhd.rs)
-All 86Box child VHDs map to W98-P.vhd parent (at `emulators/86Box98/parent/W98-P.vhd`).
-Strategy: try `qemu-img create -f vpc -b <parent> -F vpc <child>` (fast, ~4KB), fallback to `fs::copy` (~500MB).
-Child created at `<game_dir>/<bare_name>` — 86Box resolves via `--vmpath`.
+`create_child_vhds`/`preexecute_vhdmake` attempt `qemu-img create -f vpc -b <parent> -F vpc
+<child>` first, but QEMU's `vpc` driver doesn't support backing files, so this always fails; the
+real path is `copy_or_reflink(parent, child)` — a CoW clone via `cp --reflink=auto --sparse=always`
+where the filesystem supports it, else a full ~350-450 MB `fs::copy`. Every child-VHD write is
+preceded by `ensure_within(base_dir, dest)`.
 
-### Dual Parent VHD Paths
-DOSBox-X parents: `emulators/dosbox/x98/parent/` (existing)
-86Box parents: `emulators/86Box98/parent/` (new)
-Both extracted from nested zip, cached in `win9x-base/`, hardlinked into game dirs.
+Dual parent VHD paths, both hardlinked from the shared `win9x-base/` cache into each game dir:
+DOSBox-X parents at `emulators/dosbox/x98/parent/`, 86Box parents at `emulators/86Box98/parent/`
+(all mapping to `W98-P.vhd`).
 
-## 86Box Config Path Security
-
-When adapting emulator config files (86Box .cfg or DOSBox .conf), ALWAYS apply:
-1. **Leading traversal stripping**: Remove all `../` prefixes
-2. **Interior traversal rejection**: Check `Path::components()` for `ParentDir` and neutralize
-3. **Absolute path rejection**: Reject paths starting with `/` or containing drive letters (e.g. `C:`)
-
-The `dosbox_conf.rs` rewriter already had interior traversal protection; `eighty_six_box_conf.rs` was missing it until integration-verify caught it. Both now have full coverage.
-
-Pattern: Always check `path.components().any(|c| matches!(c, Component::ParentDir))` AFTER stripping leading `../`.
-
-## Code Review Corrections (2026-07-20)
-
-### 86Box path-key matching is hand-rolled, not regex
-
-The "86Box Config Adaptation" section above describes a regex `^(hdd_\d+_fn|cdrom_\d+_image_path|fdd_\d+_fn)\s*=\s*(.+)$`. There is no `regex` crate dependency in the workspace; `is_path_key` (runner/eighty_six_box_conf.rs) matches these keys with hand-rolled `strip_prefix`/`find`/`split_at` logic. Treat the "regex" wording as descriptive of intent, not implementation.
-
-### Config-path security coverage is asymmetric between adapters
-
-The "86Box Config Path Security" section above states both adapters have full coverage of all three protections. This is inaccurate for protection (3):
-
-| Protection                            | dosbox_conf.rs                                                                            | eighty_six_box_conf.rs   |
-| ------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------ |
-| (1) leading `../` stripping           | yes                                                                                       | yes                      |
-| (2) interior `ParentDir` rejection    | yes (rewrite_path_token:515)                                                              | yes (rewrite_value:182)  |
-| (3) absolute / drive-letter rejection | **no — passes through verbatim** (rewrite_path_token:492-495, with a test asserting it)   | yes — blanks to `""`     |
-
-DOSBox conf keeps absolute paths (`/…`, `C:…`) unchanged. See concerns.md for the open decision (reject to match 86Box, or narrow the doc claim if passthrough is intended).
-
-### DOSBox-X Win9x launch pipeline (corrected)
-
-The "Win9x Launch Pipeline (DOSBox-X path)" section above omits a real step and names the wrong function. Actual flow (runner/mod.rs:181-217): `find_cfg_file()` fails → `dosbox_conf::adapt_conf_win9x()` (not `adapt_conf()`) → `vhd::preexecute_vhdmake()` (host-side parent→child VHD copy + `REM` out vhdmake lines) → `resolve_variant(DosboxX)` → launch.
-
-### Child VHD strategy: copy is the only working path
-
-The "Child VHD Creation (vhd.rs)" section above lists qemu-img as the fast primary path. In practice qemu-img's `vpc` driver rejects backing files, so the `fs::copy` branch always runs (full parent-VHD copy per launch). See architecture.md "Code Review Findings" and mistakes.md.
-
-## Hardening Pass Updates (2026-07-20)
-
-> These supersede two claims in the sections above. See concerns.md "Resolution Pass".
-
-### Absolute-path confinement is now symmetric
-
-The "86Box Config Path Security" and "Code Review Corrections" tables above flagged
-protection (3) as asymmetric (dosbox_conf passed absolute/drive-letter paths through;
-86Box blanked them). This is now closed: `dosbox_conf.rs::rewrite_path_token`
-redirects absolute (`/…`) and drive-letter (`X:…`) tokens into `cached_dir` (same
-confinement it applies to interior `ParentDir`). Both adapters now confine absolute
-paths — dosbox_conf **redirects** to cached_dir, 86Box **blanks** — so neither can
-reference a host path outside the cached game dir.
-
-### Child-VHD copy is now reflink-first with a bounds guard
-
-The "Child VHD Creation (vhd.rs)" section above is updated:
-- Copies go through `copy_or_reflink(parent, child)` — opportunistic CoW clone
-  (`cp --reflink=auto --sparse=always` on unix, near-instant on btrfs/XFS/APFS)
-  falling back to `std::fs::copy`. qemu-img is still attempted first but remains
-  effectively unreachable (vpc backing files unsupported).
-- Every child-VHD write is now preceded by `ensure_within(base_dir, dest)`
-  (canonicalize + `starts_with`), an independent bounds check that no longer trusts
-  the upstream conf sanitizer for these outward-facing writes.
+CLI and TUI both follow: pre-check (`resolve_for_platform`, fail-fast only) → `prepare_game` →
+`resolve_variant(detected variant)` → launch.
