@@ -28,9 +28,10 @@ const EIGHTY_SIX_BOX_PARENT_SUBPATH: &str = "emulators/86Box98/parent";
 ///    `vpc` driver rejects backing files, so this path is effectively unreachable
 ///    and kept only as a harmless best-effort attempt.
 /// 2. **Copy-on-write or full copy** (`copy_or_reflink`): performs an opportunistic
-///    reflink clone (near-instant and space-efficient on btrfs / XFS-reflink / APFS)
-///    and transparently falls back to a full byte copy elsewhere. This is the real
-///    path in practice, producing a fresh child (~350-450MB) each launch.
+///    reflink/clone (near-instant and space-efficient on btrfs, XFS with
+///    reflink support, or APFS via `clonefile`) and transparently falls back
+///    to a full byte copy elsewhere. This is the real path in practice,
+///    producing a fresh child (~350-450MB) each launch.
 ///
 /// The parent VHD is expected at `game_dir/emulators/86Box98/parent/W98-P.vhd`.
 pub fn create_child_vhds(game_dir: &Path, cfg_path: &Path) -> Result<(), EisodosError> {
@@ -172,18 +173,22 @@ fn ensure_within(base_dir: &Path, dest: &Path) -> Result<(), EisodosError> {
     Ok(())
 }
 
-/// Copies `parent` to `child`, attempting an opportunistic copy-on-write (reflink)
-/// clone first for a near-instant, space-efficient copy on filesystems that
-/// support it (btrfs, XFS with reflink, APFS), and falling back to a full byte
-/// copy elsewhere. The child is always (over)written, preserving
-/// fresh-slate-per-session semantics.
+/// Copies `parent` to `child`, attempting an opportunistic copy-on-write (reflink
+/// or clone) first for a near-instant, space-efficient copy on filesystems that
+/// support it, and falling back to a full byte copy elsewhere. The child is
+/// always (over)written, preserving fresh-slate-per-session semantics.
 ///
-/// On unix this shells out to `cp --reflink=auto --sparse=always`, which performs
-/// a reflink when the filesystem supports it and transparently falls back to a
-/// full copy otherwise. If `cp` cannot be spawned or exits non-zero, and on
-/// non-unix platforms, a plain `std::fs::copy` is used.
+/// The CoW mechanism is OS-specific, so the attempted command differs:
+/// - **Linux**: shells out to `cp --reflink=auto --sparse=always` (GNU
+///   coreutils), which performs a reflink on btrfs / XFS-with-reflink and
+///   transparently falls back to a full copy otherwise.
+/// - **macOS**: shells out to `cp -c`, which uses `clonefile(2)` on APFS.
+///   macOS ships BSD `cp`, which has no `--reflink` flag — that GNU-specific
+///   flag would simply fail to CoW on macOS, hence the separate command.
+/// - **Other platforms** (including if the OS-specific `cp` invocation above
+///   cannot be spawned or exits non-zero): a plain `std::fs::copy`.
 fn copy_or_reflink(parent: &Path, child: &Path) -> std::io::Result<u64> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         let result = Command::new("cp")
             .args(["--reflink=auto", "--sparse=always"])
@@ -195,6 +200,19 @@ fn copy_or_reflink(parent: &Path, child: &Path) -> std::io::Result<u64> {
             Ok(status) if status.success() => return Ok(0),
             Ok(status) => tracing::debug!(
                 "cp --reflink failed (status {:?}), falling back to full copy",
+                status.code()
+            ),
+            Err(e) => tracing::debug!("cp not available ({}), falling back to full copy", e),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let result = Command::new("cp").arg("-c").arg(parent).arg(child).status();
+        match result {
+            Ok(status) if status.success() => return Ok(0),
+            Ok(status) => tracing::debug!(
+                "cp -c (clonefile) failed (status {:?}), falling back to full copy",
                 status.code()
             ),
             Err(e) => tracing::debug!("cp not available ({}), falling back to full copy", e),
