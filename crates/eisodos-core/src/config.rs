@@ -35,6 +35,11 @@ pub struct EisodosConfig {
     /// over auto-detected 86Box installations.
     #[serde(default)]
     pub eighty_six_box_path: Option<PathBuf>,
+    /// Catch-all for TOML keys this version of eisodos doesn't know about, so
+    /// `save()` round-trips them instead of silently dropping them (comments
+    /// are still lost — TOML comments aren't representable in a parsed value).
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 impl Default for EisodosConfig {
@@ -66,6 +71,7 @@ impl Default for EisodosConfig {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         }
     }
 }
@@ -104,18 +110,18 @@ impl EisodosConfig {
         None
     }
 
-    /// Returns the eXoWin3x root directory if configured and non-empty.
+    /// Returns the eXoWin3x root directory if configured and an existing directory.
     pub fn resolved_win3x_root(&self) -> Option<&Path> {
         self.win3x_source_path
             .as_deref()
-            .filter(|p| !p.as_os_str().is_empty())
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
     }
 
-    /// Returns the eXoWin9x root directory if configured and non-empty.
+    /// Returns the eXoWin9x root directory if configured and an existing directory.
     pub fn resolved_win9x_root(&self) -> Option<&Path> {
         self.win9x_source_path
             .as_deref()
-            .filter(|p| !p.as_os_str().is_empty())
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
     }
 
     /// Returns the 86Box executable path if configured and non-empty.
@@ -174,40 +180,40 @@ impl EisodosConfig {
             });
         }
 
+        // (label, configured root, collection metadata) for every collection
+        // eisodos can merge into one index. DOS is always attempted since
+        // source_path is required (checked above); Win3x/Win9x are optional.
+        let collections: [(&str, Option<PathBuf>, CollectionSource); 3] = [
+            (
+                "DOS",
+                Some(self.source_path.clone()),
+                CollectionSource::exodos(),
+            ),
+            (
+                "Win3x",
+                self.win3x_source_path.clone(),
+                CollectionSource::win3x(),
+            ),
+            (
+                "Win9x",
+                self.win9x_source_path.clone(),
+                CollectionSource::win9x(),
+            ),
+        ];
+
         // Collect XML sources to load: (xml_path, original_source_root)
         let mut sources: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut first_error: Option<EisodosError> = None;
 
-        // Always try the DOS collection
-        match crate::catalog::resolve_xml_path(&self.source_path, &self.cache_dir) {
-            Ok(xml_path) => sources.push((xml_path, self.source_path.clone())),
-            Err(e) => {
-                if self.win3x_source_path.is_none() && self.win9x_source_path.is_none() {
-                    // No win3x or win9x either — try cache fallback
-                    tracing::warn!("Source unavailable ({}), attempting cached index", e);
-                    return crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or(e);
-                }
-                tracing::warn!("DOS source unavailable ({}), skipping", e);
-            }
-        }
-
-        // Try the Win3x collection if configured
-        if let Some(ref win3x_path) = self.win3x_source_path {
-            let win3x_source = CollectionSource::win3x();
-            match crate::catalog::resolve_xml_path_for(win3x_path, &self.cache_dir, &win3x_source) {
-                Ok(xml_path) => sources.push((xml_path, win3x_path.clone())),
+        for (label, root, source) in collections {
+            let Some(root) = root else { continue };
+            match crate::catalog::resolve_xml_path_for(&root, &self.cache_dir, &source) {
+                Ok(xml_path) => sources.push((xml_path, root)),
                 Err(e) => {
-                    tracing::warn!("Win3x source unavailable ({}), skipping", e);
-                }
-            }
-        }
-
-        // Try the Win9x collection if configured
-        if let Some(ref win9x_path) = self.win9x_source_path {
-            let win9x_source = CollectionSource::win9x();
-            match crate::catalog::resolve_xml_path_for(win9x_path, &self.cache_dir, &win9x_source) {
-                Ok(xml_path) => sources.push((xml_path, win9x_path.clone())),
-                Err(e) => {
-                    tracing::warn!("Win9x source unavailable ({}), skipping", e);
+                    tracing::warn!("{} source unavailable ({}), skipping", label, e);
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
                 }
             }
         }
@@ -215,9 +221,11 @@ impl EisodosConfig {
         if sources.is_empty() {
             tracing::warn!("No collection sources available, attempting cached index");
             return crate::catalog::GameIndex::load_from_cache(&self.index_path).ok_or_else(|| {
-                EisodosError::Config(
-                    "No collection sources available and no cached index found".to_string(),
-                )
+                first_error.unwrap_or_else(|| {
+                    EisodosError::Config(
+                        "No collection sources available and no cached index found".to_string(),
+                    )
+                })
             });
         }
 
@@ -273,6 +281,34 @@ mod tests {
     }
 
     #[test]
+    fn test_unknown_toml_keys_round_trip() {
+        // A newer eisodos version (or a hand-edited config) may add keys this
+        // build doesn't know about. save() must not silently drop them.
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.toml");
+
+        std::fs::write(
+            &config_path,
+            "source_path = \"/test/source\"\ncache_dir = \"/tmp/cache\"\nindex_path = \"/tmp/index.bin\"\nfuture_feature_flag = true\n",
+        )
+        .unwrap();
+
+        let loaded = EisodosConfig::load_from(&config_path).unwrap();
+        assert_eq!(
+            loaded.extra.get("future_feature_flag"),
+            Some(&toml::Value::Boolean(true))
+        );
+
+        let resaved_path = temp_dir.path().join("resaved.toml");
+        loaded.save_to(&resaved_path).unwrap();
+        let reloaded = EisodosConfig::load_from(&resaved_path).unwrap();
+        assert_eq!(
+            reloaded.extra.get("future_feature_flag"),
+            Some(&toml::Value::Boolean(true))
+        );
+    }
+
+    #[test]
     fn test_load_from_nonexistent_creates_default() {
         let temp_dir = TempDir::new().unwrap();
         let config_path = temp_dir.path().join("config.toml");
@@ -299,6 +335,7 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         };
 
         assert!(!cache_dir.exists());
@@ -325,6 +362,7 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         };
 
         assert_eq!(config.resolved_games_root(), Some(source.as_path()));
@@ -342,6 +380,18 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
+        };
+
+        assert!(config.resolved_games_root().is_none());
+    }
+
+    #[test]
+    fn test_resolved_games_root_returns_none_when_nonexistent() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = EisodosConfig {
+            source_path: temp_dir.path().join("does-not-exist"),
+            ..EisodosConfig::default()
         };
 
         assert!(config.resolved_games_root().is_none());
@@ -349,6 +399,7 @@ mod tests {
 
     #[test]
     fn test_resolved_win3x_root() {
+        let temp_dir = TempDir::new().unwrap();
         let config_none = EisodosConfig {
             source_path: PathBuf::new(),
             cache_dir: PathBuf::from("/tmp/cache"),
@@ -359,6 +410,7 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         };
         assert!(config_none.resolved_win3x_root().is_none());
 
@@ -369,17 +421,26 @@ mod tests {
         assert!(config_empty.resolved_win3x_root().is_none());
 
         let config_set = EisodosConfig {
-            win3x_source_path: Some(PathBuf::from("/mnt/win3x")),
+            win3x_source_path: Some(temp_dir.path().to_path_buf()),
             ..config_empty
         };
-        assert_eq!(
-            config_set.resolved_win3x_root(),
-            Some(Path::new("/mnt/win3x"))
-        );
+        assert_eq!(config_set.resolved_win3x_root(), Some(temp_dir.path()));
+    }
+
+    #[test]
+    fn test_resolved_win3x_root_returns_none_when_nonexistent() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = EisodosConfig {
+            win3x_source_path: Some(temp_dir.path().join("does-not-exist")),
+            ..EisodosConfig::default()
+        };
+
+        assert!(config.resolved_win3x_root().is_none());
     }
 
     #[test]
     fn test_resolved_win9x_root() {
+        let temp_dir = TempDir::new().unwrap();
         let config_none = EisodosConfig {
             source_path: PathBuf::new(),
             cache_dir: PathBuf::from("/tmp/cache"),
@@ -390,6 +451,7 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         };
         assert!(config_none.resolved_win9x_root().is_none());
 
@@ -400,13 +462,21 @@ mod tests {
         assert!(config_empty.resolved_win9x_root().is_none());
 
         let config_set = EisodosConfig {
-            win9x_source_path: Some(PathBuf::from("/mnt/win9x")),
+            win9x_source_path: Some(temp_dir.path().to_path_buf()),
             ..config_empty
         };
-        assert_eq!(
-            config_set.resolved_win9x_root(),
-            Some(Path::new("/mnt/win9x"))
-        );
+        assert_eq!(config_set.resolved_win9x_root(), Some(temp_dir.path()));
+    }
+
+    #[test]
+    fn test_resolved_win9x_root_returns_none_when_nonexistent() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = EisodosConfig {
+            win9x_source_path: Some(temp_dir.path().join("does-not-exist")),
+            ..EisodosConfig::default()
+        };
+
+        assert!(config.resolved_win9x_root().is_none());
     }
 
     #[test]
@@ -439,6 +509,7 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         };
         assert!(config_none.resolved_eighty_six_box_path().is_none());
 

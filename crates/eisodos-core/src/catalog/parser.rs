@@ -56,6 +56,28 @@ struct GameXml {
     completed: Option<bool>,
 }
 
+/// Returns true if `value` — a relative path using either `/` or `\`
+/// separators, as LaunchBox XML ships them (e.g.
+/// `eXo\eXoDOS\!dos\captlsm\Capitalism (1995).bat`) — could escape a base
+/// directory it's later joined onto: null bytes, `..` traversal components,
+/// a leading `/` (also catches UNC paths like `\\server\share`, which
+/// normalize to `//server/share`), or a Windows drive-letter prefix.
+/// Backslashes and subdirectories on their own are legitimate and allowed.
+fn is_unsafe_relative_path(value: &str) -> bool {
+    if value.contains('\0') {
+        return true;
+    }
+
+    let normalized = value.replace('\\', "/");
+    let has_windows_drive_prefix = normalized.len() >= 2
+        && normalized.as_bytes()[1] == b':'
+        && normalized.as_bytes()[0].is_ascii_alphabetic();
+    let is_rooted = normalized.starts_with('/');
+    let has_traversal = value.split(['/', '\\']).any(|c| c == "..");
+
+    has_traversal || is_rooted || has_windows_drive_prefix
+}
+
 impl TryFrom<GameXml> for Game {
     type Error = &'static str;
 
@@ -68,20 +90,15 @@ impl TryFrom<GameXml> for Game {
             return Err("Game ID contains invalid path characters");
         }
 
-        // Validate root_folder doesn't contain path traversal
         if let Some(ref folder) = xml.root_folder {
-            let normalized = folder.replace('\\', "/");
-            let has_windows_drive_prefix = normalized.len() >= 2
-                && normalized.as_bytes()[1] == b':'
-                && normalized.as_bytes()[0].is_ascii_alphabetic();
-            let is_rooted = normalized.starts_with('/');
-
-            if folder.contains('\0')
-                || folder.split(['/', '\\']).any(|c| c == "..")
-                || is_rooted
-                || has_windows_drive_prefix
-            {
+            if is_unsafe_relative_path(folder) {
                 return Err("Game root_folder contains path traversal");
+            }
+        }
+
+        if let Some(ref app_path) = xml.application_path {
+            if is_unsafe_relative_path(app_path) {
+                return Err("Game application_path contains path traversal");
             }
         }
 
@@ -439,6 +456,126 @@ mod tests {
         let games = parse_launchbox_xml(file.path()).unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_allows_backslash_relative_path() {
+        // Legitimate LaunchBox paths are backslash-separated and multi-level,
+        // e.g. eXo\eXoDOS\!dos\captlsm\Capitalism (1995).bat — these must not
+        // be rejected by the traversal check.
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Capitalism</Title>
+    <ApplicationPath>eXo\eXoDOS\!dos\captlsm\Capitalism (1995).bat</ApplicationPath>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(
+            games[0].application_path,
+            Some(r"eXo\eXoDOS\!dos\captlsm\Capitalism (1995).bat".to_string())
+        );
+    }
+
+    #[test]
+    fn test_application_path_rejects_traversal() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Traversal Game</Title>
+    <ApplicationPath>eXo\eXoDOS\!dos\..\..\..\etc\passwd</ApplicationPath>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <ApplicationPath>eXo\eXoDOS\!dos\normal\normal.bat</ApplicationPath>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_rejects_absolute_path() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Absolute Path Game</Title>
+    <ApplicationPath>/etc/passwd</ApplicationPath>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <ApplicationPath>eXo\eXoDOS\!dos\normal\normal.bat</ApplicationPath>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_rejects_windows_drive_path() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>Drive Path Game</Title>
+    <ApplicationPath>C:\Windows\System32\evil.exe</ApplicationPath>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <ApplicationPath>eXo\eXoDOS\!dos\normal\normal.bat</ApplicationPath>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_rejects_unc_path() {
+        let xml = r#"<?xml version="1.0"?>
+<LaunchBox>
+  <Game>
+    <ID>game1</ID>
+    <Title>UNC Path Game</Title>
+    <ApplicationPath>\\evilserver\share\payload.exe</ApplicationPath>
+  </Game>
+  <Game>
+    <ID>game2</ID>
+    <Title>Normal Game</Title>
+    <ApplicationPath>eXo\eXoDOS\!dos\normal\normal.bat</ApplicationPath>
+  </Game>
+</LaunchBox>"#;
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "game2");
+    }
+
+    #[test]
+    fn test_application_path_rejects_null_bytes() {
+        let xml = "<?xml version=\"1.0\"?>\n<LaunchBox>\n  <Game>\n    <ID>game1</ID>\n    <Title>Null Game</Title>\n    <ApplicationPath>eXo\\eXoDOS\\!dos\\evil\0.bat</ApplicationPath>\n  </Game>\n</LaunchBox>";
+
+        let file = create_temp_xml(xml);
+        let games = parse_launchbox_xml(file.path()).unwrap();
+        assert_eq!(games.len(), 0);
     }
 
     #[test]

@@ -24,11 +24,33 @@ pub struct SearchResult<'a> {
     pub score: u32,
 }
 
+/// Cap on the total bytes bincode may allocate while decoding a cached index.
+/// `index.bin` lives under the user's own cache dir, so this is
+/// defense-in-depth rather than a hard trust boundary — generous enough for
+/// the largest realistic merged catalog (DOS + Win3x + Win9x, ~9,000+ games)
+/// with headroom.
+const INDEX_DECODE_LIMIT: usize = 512 * 1024 * 1024; // 512 MB
+
+fn index_decode_config() -> impl bincode::config::Config {
+    bincode::config::standard().with_limit::<INDEX_DECODE_LIMIT>()
+}
+
 impl GameIndex {
     fn build_maps(games: &[Game]) -> (HashMap<String, usize>, HashMap<String, usize>) {
-        let mut id_index = HashMap::with_capacity(games.len());
-        let mut title_index = HashMap::with_capacity(games.len());
+        let mut id_index: HashMap<String, usize> = HashMap::with_capacity(games.len());
+        let mut title_index: HashMap<String, usize> = HashMap::with_capacity(games.len());
         for (i, game) in games.iter().enumerate() {
+            if let Some(&prev_idx) = id_index.get(&game.id) {
+                if let Some(prev_game) = games.get(prev_idx) {
+                    tracing::warn!(
+                        "Duplicate game ID '{}' shared by '{}' and '{}' — the earlier game \
+                         becomes unreachable via find_by_id and both would share one cache dir",
+                        game.id,
+                        prev_game.title,
+                        game.title
+                    );
+                }
+            }
             id_index.insert(game.id.clone(), i);
             title_index.insert(game.title.to_lowercase(), i);
         }
@@ -56,10 +78,7 @@ impl GameIndex {
         if !should_rebuild {
             tracing::info!("Loading index from cache: {}", cache_path.display());
             let bytes = fs::read(cache_path)?;
-            match bincode::serde::decode_from_slice::<GameIndex, _>(
-                &bytes,
-                bincode::config::standard(),
-            ) {
+            match bincode::serde::decode_from_slice::<GameIndex, _>(&bytes, index_decode_config()) {
                 Ok((mut index, _)) => {
                     let (id_index, title_index) = Self::build_maps(&index.games);
                     index.id_index = id_index;
@@ -134,7 +153,7 @@ impl GameIndex {
         }
         let bytes = fs::read(cache_path).ok()?;
         let (mut index, _): (GameIndex, _) =
-            bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
+            bincode::serde::decode_from_slice(&bytes, index_decode_config()).ok()?;
         let (id_index, title_index) = Self::build_maps(&index.games);
         index.id_index = id_index;
         index.title_index = title_index;
@@ -174,10 +193,7 @@ impl GameIndex {
                 cache_path.display()
             );
             let bytes = fs::read(cache_path)?;
-            match bincode::serde::decode_from_slice::<GameIndex, _>(
-                &bytes,
-                bincode::config::standard(),
-            ) {
+            match bincode::serde::decode_from_slice::<GameIndex, _>(&bytes, index_decode_config()) {
                 Ok((mut index, _)) => {
                     let (id_index, title_index) = Self::build_maps(&index.games);
                     index.id_index = id_index;
@@ -224,11 +240,19 @@ impl GameIndex {
     }
 
     pub fn indexed_search(&self, query: &str) -> Vec<(usize, u32)> {
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        self.indexed_search_with(&mut matcher, query)
+    }
+
+    /// Same as [`indexed_search`](Self::indexed_search), but reuses a
+    /// caller-owned `Matcher` instead of allocating a fresh one per call —
+    /// for hot paths (e.g. a TUI's per-keystroke search) where allocating a
+    /// matcher on every search is wasteful.
+    pub fn indexed_search_with(&self, matcher: &mut Matcher, query: &str) -> Vec<(usize, u32)> {
         if query.is_empty() {
             return (0..self.games.len()).map(|i| (i, 0)).collect();
         }
 
-        let mut matcher = Matcher::new(Config::DEFAULT);
         let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
         let mut buf = Vec::new();
 
@@ -239,9 +263,7 @@ impl GameIndex {
             .filter_map(|(idx, game)| {
                 buf.clear();
                 let haystack = Utf32Str::new(&game.title, &mut buf);
-                pattern
-                    .score(haystack, &mut matcher)
-                    .map(|score| (idx, score))
+                pattern.score(haystack, matcher).map(|score| (idx, score))
             })
             .collect();
 
@@ -533,6 +555,62 @@ mod tests {
         assert!(index.search("anything").is_empty());
         assert!(index.find_by_id("any").is_none());
         assert!(index.find_by_title("any").is_none());
+    }
+
+    #[test]
+    fn test_duplicate_id_last_wins_and_both_games_retained() {
+        let mut games = create_test_games();
+        // Give a second game the same ID as the first ("doom-1") — simulates
+        // a GUID collision across merged collections (finding 5.2).
+        games[1].id = games[0].id.clone();
+
+        let index = GameIndex::build_index(games);
+
+        // Both entries are still present in the flat list...
+        assert_eq!(index.games().len(), 5);
+        // ...but find_by_id resolves to whichever game was inserted last.
+        let found = index.find_by_id("doom-1").unwrap();
+        assert_eq!(found.title, "Wolfenstein 3D");
+    }
+
+    #[test]
+    fn test_indexed_search_with_reuses_external_matcher() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+        let mut matcher = Matcher::new(Config::DEFAULT);
+
+        let results = index.indexed_search_with(&mut matcher, "doom");
+        assert!(!results.is_empty());
+        assert_eq!(index.games()[results[0].0].title, "DOOM");
+
+        // The same matcher instance can be reused across successive searches.
+        let results2 = index.indexed_search_with(&mut matcher, "wolfen");
+        assert!(!results2.is_empty());
+        assert_eq!(index.games()[results2[0].0].title, "Wolfenstein 3D");
+    }
+
+    #[test]
+    fn test_indexed_search_with_empty_query_matches_indexed_search() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+        let mut matcher = Matcher::new(Config::DEFAULT);
+
+        assert_eq!(
+            index.indexed_search(""),
+            index.indexed_search_with(&mut matcher, "")
+        );
+    }
+
+    #[test]
+    fn test_indexed_search_matches_indexed_search_with() {
+        let games = create_test_games();
+        let index = GameIndex::build_index(games);
+        let mut matcher = Matcher::new(Config::DEFAULT);
+
+        assert_eq!(
+            index.indexed_search("commander"),
+            index.indexed_search_with(&mut matcher, "commander")
+        );
     }
 
     #[test]
