@@ -409,3 +409,137 @@ Win9x support is fully integrated across all crates:
 - `WIN9X_BASE_DIR` = "win9x-base" (cache directory)
 - `WIN9X_VHD_PARENT_SUBPATH` = "emulators/dosbox/x98/parent" (VHD parent images)
 - `WIN9X_VHD_RUNTIME_SUBPATH` = "emulators/dosbox/x98" (runtime child VHD)
+
+## 86Box Emulator for Win9x Games
+
+### Correction: Win9x Uses 86Box, NOT DOSBox-X
+
+The eXoWin9x collection uses **86Box** (a hardware-level PC emulator), not DOSBox-X. 86Box provides cycle-accurate x86 hardware emulation needed for Windows 9x compatibility.
+
+Evidence: Game batch files reference util/9xlaunch86Box.bat, and game metadata contains Play.cfg (86Box INI format) instead of Play.conf (DOSBox format).
+
+### 86Box Config Format (Play.cfg)
+
+INI-style configuration with hardware sections:
+
+- [General] — UUID, host CPU settings
+- [Machine] — CPU family, machine type, memory size
+- [Video] — Graphics card (e.g., voodoo3_3k_agp)
+- [Hard disks] — VHD disk image paths (hdd_NN_fn keys)
+- [Floppy and CD-ROM drives] — CD/floppy image paths
+
+Path-bearing keys that need rewriting:
+- hdd_NN_fn — VHD image paths (bare name for parent, relative for game)
+- cdrom_NN_image_path — CD-ROM image paths (relative)
+- fdd_NN_fn — Floppy image paths (if present)
+
+### 86Box CLI
+
+86Box --vmpath dir --config file [--noconfirm] [--fullscreen]
+
+- --vmpath / -P: VM working directory (equivalent to DOSBox current_dir)
+- --config / -C: Config file path
+- --noconfirm / -N: Skip quit confirmation dialog
+- --fullscreen / -F: Start in fullscreen
+
+### 86Box Path Rewriting Strategy
+
+Play.cfg paths are relative to original collection location. After cache extraction:
+
+| Original Path | Type | Rewritten To |
+| --- | --- | --- |
+| W98-C.vhd (bare name) | Parent VHD | emulators/dosbox/x98/parent/W98-C.vhd |
+| relative-path eXoWin9x/YEAR/Game/game.vhd | Game VHD | eXoWin9x/YEAR/Game/game.vhd |
+| relative-path eXoWin9x/YEAR/Game/cd.cue | CD image | eXoWin9x/YEAR/Game/cd.cue |
+
+Relative paths use parent-dir traversal (dot-dot) which gets stripped to produce paths relative to cached game directory (which becomes --vmpath).
+
+### 86Box Launch Flow (vs DOSBox)
+
+| Aspect | DOSBox (DOS/Win3x) | 86Box (Win9x) |
+| --- | --- | --- |
+| Config file | dosbox.conf / dosbox_adapted.conf | Play.cfg / 86box_adapted.cfg |
+| Config format | DOSBox conf (sections + autoexec) | INI (hardware sections) |
+| Path rewriting | Mount/imgmount commands in [autoexec] | Key=value pairs in [Hard disks] etc. |
+| Launch args | -conf file | --vmpath dir --config file --noconfirm |
+| Working dir | Set as current_dir | Passed via --vmpath |
+| Boot mechanism | autoexec commands or BOOT | Hardware emulation boots from VHD |
+
+### Emulator Architecture (Updated)
+
+- DOSBox variants (DosboxX, Staging, Classic): For MS-DOS and Windows 3.x games
+- 86Box (EightySixBox): For Windows 9x games — hardware-accurate PC emulator
+- Platform dispatch: resolve_for_platform(config, platform) routes Win9x to 86Box, DOS/Win3x to DOSBox
+- The VHD parent infrastructure in runner/copy.rs is shared (parent VHD hardlinks work for both emulators)
+
+NOTE: copy.rs comments corrected from "DOSBox-X" to clarify both emulators are supported.
+
+## Mixed Emulator Routing (Win9x)
+
+The eXoWin9x collection uses TWO emulators: 86Box (.cfg files) and DOSBox-X (.conf files).
+
+### Config-Type Detection (runner/mod.rs)
+`prepare_game()` detects emulator from config file type:
+- `find_cfg_file()` succeeds → 86Box path (adapt_cfg + create_child_vhds)
+- `find_cfg_file()` fails → DOSBox-X path (adapt_conf)
+
+`PreparedGame` now includes `emulator_variant: DosboxVariant` field.
+
+### Variant-Specific Resolution (resolver/mod.rs)
+`resolve_variant(config, variant)` resolves exact emulator after config detection:
+- `EightySixBox` → check explicit config, auto-discover 86Box
+- DOSBox variants → delegate to `resolve()`
+
+### Child VHD Creation (runner/vhd.rs)
+New module. Creates differencing child VHDs before 86Box launch:
+- Strategy: qemu-img (fast, ~4KB) → fs::copy fallback (~500MB)
+- All known children map to W98-P.vhd parent at `emulators/86Box98/parent/`
+
+### Dual Parent VHD Infrastructure (runner/copy.rs)
+- DOSBox-X parents: `emulators/dosbox/x98/parent/` (existing constant)
+- 86Box parents: `emulators/86Box98/parent/` (new constant)
+- `extract_vhd_parents_from_zip()` now extracts both paths
+- `ensure_win9x_parents()` checks/creates both parent directories
+- `apply_86box_parent_links()` new function mirrors `apply_win9x_parent_links()`
+
+### CLI/TUI Flow
+Both now: pre-check → prepare_game → resolve_variant(detected variant) → launch
+
+## Emulator-Agnostic Error Messages in Launch
+
+Launch error messages in runner/launch.rs use dosbox.variant (which implements Display) to show the correct emulator name (86Box, DOSBox-X, etc.) instead of hardcoding DOSBox. This applies to spawn errors, wait errors, and exit status warnings.
+
+## Code Review Findings (2026-07-20)
+
+> The following correct or extend earlier entries based on a full review of the uncommitted Win9x mixed-emulator work.
+
+### Correction: Child VHD "fast path" (qemu-img) is unreachable — copy always runs
+
+Earlier notes (see patterns.md "Child VHD Creation (vhd.rs)" and the "Mixed Emulator Routing" section above) describe child VHD creation as "qemu-img (fast, ~4KB) → fs::copy fallback (~500MB)", implying qemu-img is the normal path. In practice it is the reverse:
+
+- `try_qemu_img` (runner/vhd.rs:84-95) runs `qemu-img create -f vpc -b <parent> -F vpc <child>`. QEMU's `vpc` (VHD) format driver does **not support backing files** — this fails with "Backing file not supported for file format 'vpc'" on standard qemu-img builds (observed with qemu-img 8.2.x). So `try_qemu_img` effectively always returns false.
+- Result: `create_child_vhds` (vhd.rs:29-74) always falls through to a full `fs::copy` of the parent VHD (~350-450 MB per the parent-VHD size table above).
+- The DOSBox-X Win9x path (`preexecute_vhdmake`, vhd.rs:124-170) never attempts qemu-img at all — it is an unconditional `fs::copy`.
+- Both `create_child_vhds` and `preexecute_vhdmake` run on **every launch** (fresh-slate-per-session design), so every Win9x launch performs a full multi-hundred-MB copy. This is the real cost model — do not treat the copy branch as a rare fallback.
+
+### Correction: DOSBox-X Win9x launch uses adapt_conf_win9x + preexecute_vhdmake
+
+The DOSBox-X branch of the Win9x pipeline (runner/mod.rs:181-217) is:
+
+1. `find_cfg_file()` fails (no 86Box `.cfg`)
+2. `dosbox_conf::adapt_conf_win9x()` — a distinct function from `adapt_conf()` that forces Win9x-specific overrides (e.g. vmemsize for the S3 Trio driver)
+3. `vhd::preexecute_vhdmake()` — copies the parent VHD to the child path on the host filesystem and comments out (`REM`) the `vhdmake` lines so DOSBox-X does not re-run them (DOSBox-X's native vhdmake produces broken Windows-style parent-locator paths on Linux)
+4. `resolve_variant(config, DosboxX)` → launch
+
+### 86Box binary discovery coverage (asymmetric)
+
+86Box auto-discovery exists only in:
+
+- `resolver/native.rs` — PATH lookup for "86Box"/"86box" (compiled on all platforms)
+- `resolver/flatpak.rs` — `net._86box._86Box`
+
+`resolver/snap.rs`, `resolver/macos.rs`, and `resolver/windows.rs` have **no** 86Box entry. On macOS and Windows (both listed target platforms), users must set `eighty_six_box_path` explicitly or have 86Box on PATH. Known limitation — see concerns.md.
+
+### Cache base management (clear-bases)
+
+`CacheManager::clear_bases()` and `bases_size()` (cache.rs:117,128) remove/measure the shared base directories `win31-base` and `win9x-base`. Exposed via the CLI `eisodos cache clear-bases` subcommand (`CacheCommand::ClearBases`, cli/cache.rs:85), which reports the reclaimable size, confirm-prompts, then deletes both shared bases. This complements the per-game `cache clear`/`remove` operations and lets users reclaim the ~2 GB Win9x parent-VHD base and the Win3.1 base.

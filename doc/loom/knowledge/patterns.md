@@ -183,3 +183,134 @@ Tempdir is RAII-cleaned on failure. All extractions use `enclosed_name()` for zi
 1. Check top-level: `{data_dir}/{stem}.zip` (fast path for DOS/Win3x)
 2. Fallback: search one level of subdirectories (year dirs like `1998/` for Win9x)
 Backwards-compatible - existing DOS/Win3x zips always hit the fast path.
+
+## 86Box Config Adaptation (vs DOSBox Conf Rewriting)
+
+### Key Difference from DOSBox
+DOSBox conf rewriting operates on [autoexec] commands (MOUNT, IMGMOUNT, VHDMAKE) — line-by-line command parsing. 86Box config adaptation operates on INI key=value pairs in hardware sections ([Hard disks], [Floppy and CD-ROM drives]) — simpler regex-based rewriting.
+
+### 86Box Path Rewriting Rules
+1. Bare VHD names (e.g., W98-C.vhd): Known runtime VHD names are left as-is (passthrough). A child VHD is created at `<game_dir>/<bare_name>` before launch by `vhd::create_child_vhds()`, so 86Box resolves them via `--vmpath`.
+2. Relative paths with parent-dir traversal: Strip all leading dot-dot components, result is path relative to cached dir
+3. Backslash normalization: Convert backslashes to forward slashes in all paths
+4. Case-insensitive matching: Parent VHD names matched case-insensitively
+
+### Config Adapter Pattern
+find_cfg_file(dir) locates .cfg file (prefer Play.cfg, skip 86box_adapted.cfg)
+adapt_cfg(cached_dir) reads, rewrites path keys, writes 86box_adapted.cfg
+
+Key regex for path-bearing keys: ^(hdd_\d+_fn|cdrom_\d+_image_path|fdd_\d+_fn)\s*=\s*(.+)$
+
+## Platform-Aware Emulator Resolution
+
+### Pattern: resolve_for_platform(config, platform)
+Extends the existing DOSBox-only resolve() with platform awareness:
+- Win9x: prefer 86Box (check config path, then discover), fall back to DOSBox-X
+- DOS / Win3x: delegate to existing DOSBox resolve() logic
+- Explicit config override via eighty_six_box_path (like preferred_dosbox for DOSBox)
+
+### Pattern: resolve_variant(config, variant)
+Post-prepare variant-specific resolution. After `prepare_game()` detects the config type:
+- `EightySixBox` → check explicit config path, then auto-discover 86Box
+- Any DOSBox variant → delegate to standard `resolve()` (DosboxX > Staging > Classic)
+
+Used by CLI and TUI after prepare_game returns the detected emulator_variant.
+
+### Emulator Variant Dispatch in Launch Command
+
+The DosboxVariant enum gains EightySixBox variant. Launch command building branches:
+- EightySixBox: 86Box --vmpath dir --config file --noconfirm
+- DOSBox variants: dosbox -conf file (existing behavior, unchanged)
+
+This follows the existing enum dispatch pattern (match on variant, build args).
+
+## Mixed Emulator Routing for Win9x
+
+### Pattern: Config-Type Detection
+eXoWin9x uses TWO emulators — 86Box (.cfg files) and DOSBox-X (.conf files).
+Detection: `find_cfg_file()` → found = 86Box path, not found = DOSBox-X path.
+
+### Win9x Launch Pipeline (86Box path)
+1. `prepare_game()` calls `find_cfg_file()` → found
+2. `adapt_cfg()` rewrites paths in 86Box INI config
+3. `vhd::create_child_vhds()` creates differencing child VHD (qemu-img, fallback to copy)
+4. `resolve_variant(config, EightySixBox)` finds 86Box installation
+5. Launch: `86Box --vmpath <game_dir> --config <adapted.cfg> --noconfirm`
+
+### Win9x Launch Pipeline (DOSBox-X path)
+1. `prepare_game()` calls `find_cfg_file()` → fails (no .cfg)
+2. `adapt_conf()` rewrites DOSBox conf as normal
+3. `resolve_variant(config, DosboxX)` finds DOSBox-X installation
+4. Launch: `dosbox-x -conf <adapted.conf>`
+
+### Child VHD Creation (vhd.rs)
+All 86Box child VHDs map to W98-P.vhd parent (at `emulators/86Box98/parent/W98-P.vhd`).
+Strategy: try `qemu-img create -f vpc -b <parent> -F vpc <child>` (fast, ~4KB), fallback to `fs::copy` (~500MB).
+Child created at `<game_dir>/<bare_name>` — 86Box resolves via `--vmpath`.
+
+### Dual Parent VHD Paths
+DOSBox-X parents: `emulators/dosbox/x98/parent/` (existing)
+86Box parents: `emulators/86Box98/parent/` (new)
+Both extracted from nested zip, cached in `win9x-base/`, hardlinked into game dirs.
+
+## 86Box Config Path Security
+
+When adapting emulator config files (86Box .cfg or DOSBox .conf), ALWAYS apply:
+1. **Leading traversal stripping**: Remove all `../` prefixes
+2. **Interior traversal rejection**: Check `Path::components()` for `ParentDir` and neutralize
+3. **Absolute path rejection**: Reject paths starting with `/` or containing drive letters (e.g. `C:`)
+
+The `dosbox_conf.rs` rewriter already had interior traversal protection; `eighty_six_box_conf.rs` was missing it until integration-verify caught it. Both now have full coverage.
+
+Pattern: Always check `path.components().any(|c| matches!(c, Component::ParentDir))` AFTER stripping leading `../`.
+
+## Code Review Corrections (2026-07-20)
+
+### 86Box path-key matching is hand-rolled, not regex
+
+The "86Box Config Adaptation" section above describes a regex `^(hdd_\d+_fn|cdrom_\d+_image_path|fdd_\d+_fn)\s*=\s*(.+)$`. There is no `regex` crate dependency in the workspace; `is_path_key` (runner/eighty_six_box_conf.rs) matches these keys with hand-rolled `strip_prefix`/`find`/`split_at` logic. Treat the "regex" wording as descriptive of intent, not implementation.
+
+### Config-path security coverage is asymmetric between adapters
+
+The "86Box Config Path Security" section above states both adapters have full coverage of all three protections. This is inaccurate for protection (3):
+
+| Protection                            | dosbox_conf.rs                                                                            | eighty_six_box_conf.rs   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------ |
+| (1) leading `../` stripping           | yes                                                                                       | yes                      |
+| (2) interior `ParentDir` rejection    | yes (rewrite_path_token:515)                                                              | yes (rewrite_value:182)  |
+| (3) absolute / drive-letter rejection | **no — passes through verbatim** (rewrite_path_token:492-495, with a test asserting it)   | yes — blanks to `""`     |
+
+DOSBox conf keeps absolute paths (`/…`, `C:…`) unchanged. See concerns.md for the open decision (reject to match 86Box, or narrow the doc claim if passthrough is intended).
+
+### DOSBox-X Win9x launch pipeline (corrected)
+
+The "Win9x Launch Pipeline (DOSBox-X path)" section above omits a real step and names the wrong function. Actual flow (runner/mod.rs:181-217): `find_cfg_file()` fails → `dosbox_conf::adapt_conf_win9x()` (not `adapt_conf()`) → `vhd::preexecute_vhdmake()` (host-side parent→child VHD copy + `REM` out vhdmake lines) → `resolve_variant(DosboxX)` → launch.
+
+### Child VHD strategy: copy is the only working path
+
+The "Child VHD Creation (vhd.rs)" section above lists qemu-img as the fast primary path. In practice qemu-img's `vpc` driver rejects backing files, so the `fs::copy` branch always runs (full parent-VHD copy per launch). See architecture.md "Code Review Findings" and mistakes.md.
+
+## Hardening Pass Updates (2026-07-20)
+
+> These supersede two claims in the sections above. See concerns.md "Resolution Pass".
+
+### Absolute-path confinement is now symmetric
+
+The "86Box Config Path Security" and "Code Review Corrections" tables above flagged
+protection (3) as asymmetric (dosbox_conf passed absolute/drive-letter paths through;
+86Box blanked them). This is now closed: `dosbox_conf.rs::rewrite_path_token`
+redirects absolute (`/…`) and drive-letter (`X:…`) tokens into `cached_dir` (same
+confinement it applies to interior `ParentDir`). Both adapters now confine absolute
+paths — dosbox_conf **redirects** to cached_dir, 86Box **blanks** — so neither can
+reference a host path outside the cached game dir.
+
+### Child-VHD copy is now reflink-first with a bounds guard
+
+The "Child VHD Creation (vhd.rs)" section above is updated:
+- Copies go through `copy_or_reflink(parent, child)` — opportunistic CoW clone
+  (`cp --reflink=auto --sparse=always` on unix, near-instant on btrfs/XFS/APFS)
+  falling back to `std::fs::copy`. qemu-img is still attempted first but remains
+  effectively unreachable (vpc backing files unsupported).
+- Every child-VHD write is now preceded by `ensure_within(base_dir, dest)`
+  (canonicalize + `starts_with`), an independent bounds check that no longer trusts
+  the upstream conf sanitizer for these outward-facing writes.

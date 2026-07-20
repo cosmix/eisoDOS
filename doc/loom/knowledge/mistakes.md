@@ -80,3 +80,46 @@ How to avoid: Always match on game.platform when resolving games_root.
 What happened: .git/hooks/pre-commit uses bin/sh but contains bash syntax (arrays, [[]], +=).
 
 How to avoid: Use bin/bash for hooks with bash features.
+
+## Win9x Emulator: DOSBox-X vs 86Box Discovery
+
+**What happened:** Previous Win9x support plan (DONE-PLAN-win9x-support.md) assumed eXoWin9x collection uses DOSBox-X with Play.conf for config. The implementation built DOSBox-X autoexec-style path rewriting (vhdmake, MOUNT/IMGMOUNT commands in [autoexec] section). However, the actual collection uses **86Box** with Play.cfg (INI format).
+
+**Evidence:**
+- Cached Win9x game directories contain Play.cfg (86Box INI), not Play.conf (DOSBox)
+- Game batch files reference util/9xlaunch86Box.bat — explicitly 86Box
+- Play.cfg contains hardware sections like [Machine], [Hard disks] — 86Box format
+- Runner fails with "No .conf file found" because it looks for .conf but the file is .cfg
+
+**What is still correct:**
+- The VHD parent infrastructure in runner/copy.rs (ensure_win9x_parents, apply_win9x_parent_links) works correctly — parent VHDs are the same regardless of emulator
+- Game data extraction (year-based subdirs, bat_stem matching) works correctly
+- The CollectionSource::win9x() factory and Platform::Win9x routing are correct
+
+**What needs 86Box-specific handling:**
+- Config adaptation: INI key=value rewriting instead of autoexec command rewriting
+- Emulator discovery: 86Box binary instead of DOSBox-X
+- Launch command: --vmpath + --config instead of -conf
+- Config file extension: .cfg instead of .conf
+
+**How to avoid:** When analyzing a game collection emulator, check the actual config files and launcher scripts rather than assuming based on the platform name. The batch file reference to 9xlaunch86Box.bat was the definitive clue.
+
+## 86Box Config Adapter Missing Interior Path Traversal Protection
+
+**What happened:** The eighty_six_box_conf.rs rewrite_value function stripped leading parent-dir prefixes but did NOT check for interior traversal (e.g., eXoWin9x followed by parent-dir components leading to /etc/passwd). The existing dosbox_conf.rs had this protection, but the new 86Box adapter was implemented without it.
+
+**Why:** The code was modeled after DOSBox conf rewriting but the interior traversal check was missed during implementation.
+
+**How to avoid:** When implementing path rewriting for any emulator config adapter, always copy the FULL security checklist from existing adapters: leading traversal stripping, interior traversal rejection, and absolute path rejection. Use the Component::ParentDir check pattern from dosbox_conf.rs.
+
+## qemu-img Cannot Create a Differencing (Backing) VHD for the `vpc` Format
+
+**What happened:** `runner/vhd.rs::create_child_vhds` tries `qemu-img create -f vpc -b <parent> -F vpc <child>` as a "fast path" expecting a small (~4 KB) differencing child. QEMU's `vpc`/VHD driver does not support backing files, so this always fails ("Backing file not supported for file format 'vpc'", observed with qemu-img 8.2.x) and every child VHD is created via a full `fs::copy` (~350-450 MB) — on every launch, since child creation re-runs each session.
+**Why:** Assumed qemu-img's VHD support included differencing/backing-file creation; it does not.
+**How to avoid:** For a real fast differencing child, use a tool/format that supports VHD backing files (e.g. 86Box's own `vhdmake`) rather than qemu-img `vpc`. Do not treat the `fs::copy` branch as a rare fallback — verify the "fast" branch actually runs before documenting it as the norm.
+
+## DOSBox Conf Adapter Passes Absolute Paths Through Unchanged
+
+**What happened:** `dosbox_conf.rs::rewrite_path_token` neutralizes relative traversal (leading `../` strip + interior `Component::ParentDir` → cached_dir) but returns absolute (`/…`) and drive-letter (`C:…`) paths verbatim (dosbox_conf.rs:492-495), and a test (`test_absolute_paths_unchanged`) asserts this. The 86Box adapter blanks absolute paths instead. Knowledge claimed both adapters had uniform coverage.
+**Why:** The two config adapters were written at different times to different security bars; the doc generalized from one to both.
+**How to avoid:** When documenting "full coverage" across parallel implementations, verify each protection in each file. When adding path rewriting, decide explicitly whether absolute paths are rejected or trusted, and keep the two adapters consistent (or document why they differ).
