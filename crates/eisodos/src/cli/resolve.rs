@@ -51,30 +51,32 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
 
     if let Some(ref pref) = config.preferred_dosbox {
         println!("Preferred DOSBox: {}", pref);
-        let pref_lower = pref.to_lowercase();
-        let pref_matches = selected.as_ref().is_some_and(|s| match s.variant {
-            eisodos_core::resolver::DosboxVariant::DosboxX => {
-                pref_lower == "dosbox-x" || pref_lower == "dosboxx"
+
+        // `resolve()` checks `dosbox_path` before `preferred_dosbox` at all
+        // (resolver/mod.rs's `resolve_from_explicit_path` short-circuits the
+        // whole preference lookup) — when that's what decided `selected`, a
+        // preference/selection mismatch doesn't mean the preference wasn't
+        // found, it means `dosbox_path` intentionally overrode it.
+        let dosbox_path_decided = config
+            .dosbox_path
+            .as_ref()
+            .zip(selected.as_ref())
+            .is_some_and(|(configured, sel)| sel.path == *configured);
+
+        if !dosbox_path_decided {
+            let pref_matches = selected
+                .as_ref()
+                .is_some_and(|s| s.variant.matches_preference(pref));
+            if !pref_matches {
+                println!(
+                    "Warning: Preferred DOSBox '{}' not found, using {}",
+                    pref,
+                    selected
+                        .as_ref()
+                        .map(|s| s.variant.to_string())
+                        .unwrap_or_else(|| "default priority".to_string())
+                );
             }
-            eisodos_core::resolver::DosboxVariant::Staging => {
-                pref_lower == "staging" || pref_lower == "dosbox-staging"
-            }
-            eisodos_core::resolver::DosboxVariant::Classic => {
-                pref_lower == "dosbox" || pref_lower == "classic"
-            }
-            eisodos_core::resolver::DosboxVariant::EightySixBox => {
-                pref_lower == "86box" || pref_lower == "eightysixbox"
-            }
-        });
-        if !pref_matches {
-            println!(
-                "Warning: Preferred DOSBox '{}' not found, using {}",
-                pref,
-                selected
-                    .as_ref()
-                    .map(|s| s.variant.to_string())
-                    .unwrap_or_else(|| "default priority".to_string())
-            );
         }
     } else if config.dosbox_path.is_none() {
         println!("No preferred DOSBox set (using priority: DOSBox-X > Staging > Classic)");

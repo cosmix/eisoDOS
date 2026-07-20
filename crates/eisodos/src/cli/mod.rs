@@ -49,6 +49,8 @@ pub enum Command {
     Info {
         #[arg(help = "Game title or search query")]
         game: String,
+        #[arg(long, value_enum, default_value = "all", help = "Filter by platform")]
+        platform: PlatformFilter,
     },
     Cache {
         #[command(subcommand)]
@@ -86,7 +88,7 @@ pub fn execute(command: Command, config: &EisodosConfig) -> Result<()> {
     match command {
         Command::List { filter, platform } => list::execute(config, filter, platform),
         Command::Run { game, platform } => run::execute(config, &game, platform),
-        Command::Info { game } => info::execute(config, &game),
+        Command::Info { game, platform } => info::execute(config, &game, platform),
         Command::Cache { command } => cache::execute(config, command),
         Command::Config { command } => config::execute(config, command),
         Command::Scan => scan::execute(config),

@@ -1,10 +1,9 @@
 use anyhow::{Context, Result};
-use eisodos_core::cache::CacheManager;
+use eisodos_core::cache::{CacheManager, CachedGame};
 use eisodos_core::runner;
 use eisodos_core::EisodosConfig;
-use std::io::{self, Write};
 
-use super::util::{format_bytes, truncate};
+use super::util::{confirm, format_bytes, truncate};
 use super::CacheCommand;
 
 pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
@@ -22,16 +21,38 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
             }
 
             let index = config.load_index().ok();
+            let title_for = |game_id: &str| -> Option<String> {
+                index
+                    .as_ref()
+                    .and_then(|idx| idx.find_by_id(game_id))
+                    .map(|g| g.title.clone())
+            };
+
+            // Titled entries sort by title (case-insensitive, ascending);
+            // entries with no resolved title sort after, by game ID.
+            let mut rows: Vec<(CachedGame, Option<String>)> = cached
+                .into_iter()
+                .map(|game| {
+                    let title = title_for(&game.game_id);
+                    (game, title)
+                })
+                .collect();
+            rows.sort_by(|(a, a_title), (b, b_title)| {
+                let a_key = a_title.as_deref().unwrap_or(&a.game_id).to_lowercase();
+                let b_key = b_title.as_deref().unwrap_or(&b.game_id).to_lowercase();
+                b_title
+                    .is_some()
+                    .cmp(&a_title.is_some())
+                    .then_with(|| a_key.cmp(&b_key))
+            });
 
             println!("{:<50} {:<40} {:>12}", "Title", "Game ID", "Size");
             println!("{}", "-".repeat(102));
 
-            for game in &cached {
-                let title = index
-                    .as_ref()
-                    .and_then(|idx| idx.find_by_id(&game.game_id))
-                    .map(|g| g.title.as_str())
-                    .unwrap_or("(unknown)");
+            let total: u64 = rows.iter().map(|(game, _)| game.size_bytes).sum();
+
+            for (game, title) in &rows {
+                let title = title.as_deref().unwrap_or("(unknown)");
 
                 println!(
                     "{:<50} {:<40} {:>12}",
@@ -41,11 +62,8 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
                 );
             }
 
-            let total = cache_manager
-                .total_size()
-                .context("Failed to calculate total cache size")?;
             println!();
-            println!("Total: {} game(s), {}", cached.len(), format_bytes(total));
+            println!("Total: {} game(s), {}", rows.len(), format_bytes(total));
         }
         CacheCommand::Remove { game } => {
             let title = config
@@ -53,23 +71,21 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
                 .ok()
                 .and_then(|idx| idx.find_by_id(&game).map(|g| g.title.clone()));
 
-            cache_manager
+            let removed = cache_manager
                 .remove(&game)
                 .context("Failed to remove game from cache")?;
 
-            match title {
-                Some(t) => println!("Removed '{}' ({}) from cache", t, game),
-                None => println!("Removed '{}' from cache", game),
+            if !removed {
+                println!("'{}' is not in the cache", game);
+            } else {
+                match title {
+                    Some(t) => println!("Removed '{}' ({}) from cache", t, game),
+                    None => println!("Removed '{}' from cache", game),
+                }
             }
         }
         CacheCommand::Clear => {
-            print!("Are you sure you want to clear the entire cache? [y/N]: ");
-            io::stdout().flush()?;
-
-            let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-
-            if input.trim().eq_ignore_ascii_case("y") || input.trim().eq_ignore_ascii_case("yes") {
+            if confirm("Are you sure you want to clear the entire cache?")? {
                 cache_manager.clear().context("Failed to clear cache")?;
                 println!("Cache cleared");
             } else {
@@ -92,16 +108,11 @@ pub fn execute(config: &EisodosConfig, command: CacheCommand) -> Result<()> {
                 return Ok(());
             }
 
-            print!(
-                "Remove cached Win3.1/Win9x base files ({})? [y/N]: ",
+            let prompt = format!(
+                "Remove cached Win3.1/Win9x base files ({})?",
                 format_bytes(size)
             );
-            io::stdout().flush()?;
-
-            let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-
-            if input.trim().eq_ignore_ascii_case("y") || input.trim().eq_ignore_ascii_case("yes") {
+            if confirm(&prompt)? {
                 cache_manager
                     .clear_bases()
                     .context("Failed to clear base files")?;

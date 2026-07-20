@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use eisodos_core::EisodosConfig;
 
+use super::util::load_index;
+
 pub fn execute(config: &EisodosConfig) -> Result<()> {
     if config.source_path.as_os_str().is_empty() {
         anyhow::bail!(
@@ -11,7 +13,7 @@ pub fn execute(config: &EisodosConfig) -> Result<()> {
 
     println!("Rebuilding game index...");
 
-    let index = config.load_index().context("Failed to load game index")?;
+    let index = load_index(config)?;
 
     index
         .save_to_cache(&config.index_path)

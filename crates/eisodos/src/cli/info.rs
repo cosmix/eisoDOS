@@ -1,15 +1,20 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use eisodos_core::cache::CacheManager;
 use eisodos_core::EisodosConfig;
 
-use super::util::SEPARATOR;
+use super::util::{find_best_match_for_platform, load_index, SEPARATOR};
+use super::PlatformFilter;
 
-pub fn execute(config: &EisodosConfig, game_query: &str) -> Result<()> {
-    let index = config.load_index().context("Failed to load game index")?;
+pub fn execute(config: &EisodosConfig, game_query: &str, platform: PlatformFilter) -> Result<()> {
+    let index = load_index(config)?;
 
-    let game = index
-        .find_best_match(game_query)
-        .ok_or_else(|| anyhow::anyhow!("Game not found: '{}'", game_query))?;
+    let game = find_best_match_for_platform(&index, game_query, platform).ok_or_else(|| {
+        if matches!(platform, PlatformFilter::All) {
+            anyhow::anyhow!("Game not found: '{}'", game_query)
+        } else {
+            anyhow::anyhow!("Game not found: '{}' (with platform filter)", game_query)
+        }
+    })?;
 
     let cache_manager = CacheManager::new(config);
 

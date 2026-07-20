@@ -1,14 +1,14 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use eisodos_core::EisodosConfig;
 
-use super::util::truncate;
+use super::util::{load_index, truncate};
 
 pub fn execute(
     config: &EisodosConfig,
     filter: Option<String>,
     platform: super::PlatformFilter,
 ) -> Result<()> {
-    let index = config.load_index().context("Failed to load game index")?;
+    let index = load_index(config)?;
 
     if let Some(query) = filter {
         let results = index.search(&query);

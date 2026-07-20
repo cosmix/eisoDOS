@@ -2,19 +2,23 @@ use anyhow::{Context, Result};
 use eisodos_core::cache::CacheManager;
 use eisodos_core::{resolver, runner, EisodosConfig, Platform};
 
+use super::util::{find_best_match_for_platform, load_index};
+use super::PlatformFilter;
+
 pub fn execute(
     config: &EisodosConfig,
     game_query: &str,
     platform: super::PlatformFilter,
 ) -> Result<()> {
-    let index = config.load_index().context("Failed to load game index")?;
+    let index = load_index(config)?;
 
-    let game = index
-        .find_best_match(game_query)
-        .filter(|g| platform.matches(g.platform))
-        .ok_or_else(|| {
+    let game = find_best_match_for_platform(&index, game_query, platform).ok_or_else(|| {
+        if matches!(platform, PlatformFilter::All) {
+            anyhow::anyhow!("Game not found: '{}'", game_query)
+        } else {
             anyhow::anyhow!("Game not found: '{}' (with platform filter)", game_query)
-        })?;
+        }
+    })?;
 
     // Pre-check: ensure some emulator is available for this platform before
     // doing any expensive work (file extraction, etc.).
@@ -62,22 +66,26 @@ pub fn execute(
     let prepared =
         runner::prepare_game(game, config, Some(&progress_cb)).context("Failed to prepare game")?;
 
-    // Resolve the specific emulator based on the variant detected during preparation.
-    let dosbox = resolver::resolve_variant(config, prepared.emulator_variant).ok_or_else(|| {
-        anyhow::anyhow!(
-            "No {} installation found for '{}'",
-            prepared.emulator_variant,
-            game.title
-        )
-    })?;
+    // Resolve the specific emulator based on the requirement detected during preparation.
+    let dosbox =
+        resolver::resolve_requirement(config, prepared.emulator_requirement).ok_or_else(|| {
+            anyhow::anyhow!(
+                "No {} installation found for '{}'",
+                prepared.emulator_requirement,
+                game.title
+            )
+        })?;
 
     println!("Running '{}' with {}...", game.title, dosbox.variant);
     let status = runner::launch_game(&prepared, &dosbox).context("Failed to launch game")?;
 
     if !status.success() {
-        if let Some(code) = status.code() {
-            eprintln!("DOSBox exited with status {}", code);
-        }
+        eprintln!(
+            "Warning: {} exited abnormally ({})",
+            dosbox.variant,
+            runner::describe_exit_status(&status)
+        );
+        std::process::exit(status.code().unwrap_or(1));
     }
 
     Ok(())
