@@ -123,3 +123,17 @@ How to avoid: Use bin/bash for hooks with bash features.
 **What happened:** `dosbox_conf.rs::rewrite_path_token` neutralizes relative traversal (leading `../` strip + interior `Component::ParentDir` → cached_dir) but returns absolute (`/…`) and drive-letter (`C:…`) paths verbatim (dosbox_conf.rs:492-495), and a test (`test_absolute_paths_unchanged`) asserts this. The 86Box adapter blanks absolute paths instead. Knowledge claimed both adapters had uniform coverage.
 **Why:** The two config adapters were written at different times to different security bars; the doc generalized from one to both.
 **How to avoid:** When documenting "full coverage" across parallel implementations, verify each protection in each file. When adding path rewriting, decide explicitly whether absolute paths are rejected or trusted, and keep the two adapters consistent (or document why they differ).
+
+## zip 7.4.0 Was Yanked From crates.io
+
+**What happened:** The workspace pinned `zip = "7.4.0"`. That exact release was later yanked from crates.io, so `cargo update` / any fresh resolution failed with "version 7.4.0 is yanked" and no non-yanked version satisfied `^7.4.0`. Had to jump to the 8.x major line (8.6.0).
+**Why:** Exact-pinning a single patch of a fast-moving crate risks landing on a release that later gets yanked, which wedges resolution until the requirement is bumped.
+**Prevention:** Prefer caret requirements that allow patch/minor updates (e.g. `zip = "7"` or `"7.4"`) for actively-developed crates so a yank of one patch does not break resolution.
+**Fix:** Bumped to zip 8.6.0; our usage (`ZipArchive`/`by_index`/`enclosed_name`/`ZipWriter`/`SimpleFileOptions`, features deflate+bzip2+time+aes-crypto) compiled and all 231 tests passed unchanged.
+
+## `cargo upgrade --incompatible` Bumps bincode to the v3 Joke Crate
+
+**What happened:** During a dependency refresh, `cargo upgrade --incompatible` proposed bincode `2` → `3` (new req `3`). bincode 3.0.0 is the joke crate (`compile_error!` with an xkcd link — see the two bincode notes above), so accepting that row would break the build.
+**Why:** cargo-edit's `--incompatible` mode blindly targets the latest major on the index; it has no way to know a given major is a deliberate non-crate.
+**Prevention:** Always run incompatible upgrades with `--exclude bincode` (or review the dry-run diff and reject any bincode row). Keep the manifest requirement pinned at `"2"`, never `"3"` or bare `bincode`.
+**Fix:** `cargo upgrade --exclude bincode ...`; confirmed Cargo.lock resolved bincode to 2.0.1.
