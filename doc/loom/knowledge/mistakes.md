@@ -137,3 +137,83 @@ How to avoid: Use bin/bash for hooks with bash features.
 **Why:** cargo-edit's `--incompatible` mode blindly targets the latest major on the index; it has no way to know a given major is a deliberate non-crate.
 **Prevention:** Always run incompatible upgrades with `--exclude bincode` (or review the dry-run diff and reject any bincode row). Keep the manifest requirement pinned at `"2"`, never `"3"` or bare `bincode`.
 **Fix:** `cargo upgrade --exclude bincode ...`; confirmed Cargo.lock resolved bincode to 2.0.1.
+
+## Divergent Parallel Config Adapters Enabled a Real Path-Traversal Bypass
+
+**What happened:** `dosbox_conf.rs` and `eighty_six_box_conf.rs` each reimplemented "the same"
+path-confinement logic independently, and they diverged. The 86Box adapter's absolute/drive-letter
+rejection ran only once, before its leading-`../`-strip loop; stripping one `../` from
+`..//etc/passwd` left a residual-rooted `/etc/passwd` that was never re-checked, and the function
+returned it as a raw string — there was no join/re-confinement step at all (`cached_dir` was an
+unused parameter). `hdd_01_fn=/etc/passwd` landed straight into the launched 86Box config: arbitrary
+host file read, read-write for hard-disk keys. The DOSBox adapter wasn't exploitable the same way
+only because its result always passed through `resolve_path_case_insensitive`, which structurally
+could only *append* onto `base_dir` — an incidental safety net, not a designed one. A prior
+knowledge-file pass had already generalized "both adapters fully confine" from one adapter to both
+without re-verifying each protection in each file (see the "DOSBox Conf Adapter Passes Absolute
+Paths Through Unchanged" entry above for the earlier half of this same pattern).
+**Why:** No shared primitive existed; each adapter was written at a different time to a different
+security bar.
+**Prevention:** When two modules claim to implement "the same" security property, verify the actual
+code path in each — don't trust a shared description that was written once and never re-checked
+against edits to either side. Extract shared security-critical logic into one primitive the first
+time a second caller needs "the same" behavior, rather than letting each caller reimplement it.
+**Fix:** `crates/eisodos-core/src/path_sanitizer.rs` — a single `confine()`/`sanitize_relative()`
+pair used by `dosbox_conf.rs`, `eighty_six_box_conf.rs`, and `dosbox_overrides.rs`, structured so
+returning an unconfined raw string is impossible: the only way out is `base.join(<only
+Component::Normal parts>)`, with rootedness re-checked both before AND after leading-`../`
+stripping.
+
+## Zip Extraction Had Three Loops With Three Different Security Postures
+
+**What happened:** eisodos had three independent zip-extraction code paths
+(`extract_game_metadata`, `extract_zips_single`, `extract_vhd_parents_from_zip`, all in
+`runner/copy.rs`) that were assumed to share the same protections but didn't. Only
+`extract_zips_single`/`extract_vhd_parents_from_zip` used `enclosed_name()` for zip-slip
+protection; `extract_game_metadata` reimplemented it with a hand-rolled
+`relative.contains("..")` substring check. That check missed two cases: a directory-entry
+`create_dir_all` ran *before* the check, so a traversal directory entry could create directories
+outside the destination; and a double-slash after the game prefix made the joined path absolute
+(`PathBuf::join` discards the base on an absolute argument), bypassing the substring check entirely
+since it contained no `..`.
+**Why:** The three loops were added at different times for different zip sources (metadata zip,
+game-data zip, nested VHD-parent zip inside `utilWin9x.zip`), and nobody audited them side by side
+even though patterns.md documented "zip extraction: use `enclosed_name()`" as a project-wide rule.
+**Prevention:** When a security rule is documented as project-wide ("always use X"), grep every
+call site in the relevant category to confirm it's actually applied everywhere — not just in the
+newest code, and not just where a test happens to cover it.
+**Fix:** `extract_game_metadata` now calls `entry.enclosed_name()` exactly like the other two
+extractors, and only `create_dir_all`s an already-validated enclosed path.
+
+## The DOSBox autoexec MOUNT/IMGMOUNT Rewriter Leaked Paths in Three Successive Ways
+
+**What happened:** `dosbox_conf.rs::rewrite_line` sanitizes MOUNT/IMGMOUNT/VHDMAKE path arguments in
+a game's `[autoexec]` (and, since finding 2.1, a zip-planted `dosbox_overrides.conf`'s autoexec
+lines). Three separate bypasses were found and fixed in sequence, each a variant of "a token that
+should have been confined was emitted raw":
+1. **Only dot-prefixed tokens rewritten** — the original loop only called the path rewriter for
+   tokens starting with `.\`/`./`/`..\`/`../`, so a bare unquoted absolute/drive/UNC (`mount c /etc`)
+   sailed through (finding 2.4).
+2. **`past_flags` heuristic** — a fix for #1 added "once a switch (`-t`) is seen, nothing after it is
+   a path," but DOSBox parses switches ORDER-INDEPENDENTLY, so `IMGMOUNT D -t iso /etc/passwd`
+   leaked the trailing positional. And a two-mode design (quoted char-loop vs. a separate unquoted
+   pass, chosen by `line.contains('"')`) leaked the unquoted token in a mixed line
+   `IMGMOUNT D ".\a.vhd" /etc/passwd` (findings 2.4/2.5, re-opened).
+3. **Emulator-variant-specific switch table** — the correct fix (a single quote-aware tokenizer +
+   a value-consuming switch table) encoded DOSBox-X's switches (`-ide`/`-o`). Under vanilla/Classic
+   DOSBox (reachable because `AnyDosbox` resolves DosboxX > Staging > Classic), those switches do NOT
+   consume a value, so `IMGMOUNT D -ide /etc/passwd` had `/etc/passwd` skipped as `-ide`'s "value"
+   and emitted raw — the same order/position assumption as #2, one layer down.
+**Why:** Each fix reasoned about token *position/order* ("after a dot prefix", "after a flag",
+"the value slot of switch X") on a command language that is order-independent and whose switch
+semantics differ across emulator variants. Position-based reasoning about an attacker-controlled,
+variant-parsed command line is inherently leaky.
+**Prevention:** Sanitize by *what a token is*, not *where it sits*. Exclude a token from confinement
+only if it is definitively a switch or the value of one — and even then, fail safe: if a switch's
+value is itself rooted/traversal (never legitimate for a type/size/label/option), confine it anyway,
+so the sanitizer is correct regardless of which switches a given emulator consumes. Never pick a
+quoted-only vs unquoted-only pass by `line.contains('"')` — mixed quoting on one line leaks the
+unquoted token; tokenize once, quote-aware.
+**Fix:** `rewrite_mount_line` + `tokenize_mount_line` (single quote-aware pass) + `MountKind`
+value-consuming switch tables, with `emit_path` routing every path position AND every rooted
+switch-value through `rewrite_path_token` (which confines via `path_sanitizer`).

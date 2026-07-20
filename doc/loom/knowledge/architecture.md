@@ -21,7 +21,7 @@ eisodos/
 │   │       │   └── index.rs      # Cached index + nucleo fuzzy search
 │   │       ├── resolver/
 │   │       │   ├── mod.rs        # DosboxVariant, ResolvedDosbox, resolve_for_platform, resolve_variant
-│   │       │   ├── native.rs     # PATH lookup (cfg linux)
+│   │       │   ├── native.rs     # PATH lookup (unconditional — compiled on all platforms)
 │   │       │   ├── flatpak.rs    # flatpak detection (cfg linux)
 │   │       │   ├── snap.rs       # snap detection (cfg linux)
 │   │       │   ├── macos.rs      # .app bundles, Homebrew (cfg macos)
@@ -34,13 +34,14 @@ eisodos/
 │   │       │   ├── eighty_six_box_conf.rs # Adapt 86Box .cfg INI paths
 │   │       │   ├── vhd.rs        # Win9x differencing child VHD creation
 │   │       │   └── launch.rs     # Spawn DOSBox/86Box process
+│   │       ├── path_sanitizer.rs # Shared path-confinement primitives (sanitize_relative, confine)
 │   │       ├── cache.rs          # CacheManager — list, remove, clear, sizes, clear-bases
 │   │       └── config.rs         # EisodosConfig — TOML, XDG paths, resolved_*_root()
 │   └── eisodos/                  # Binary crate (CLI + TUI)
 │       └── src/
 │           ├── main.rs           # Clap dispatch: no subcommand → TUI
 │           ├── cli/              # Subcommand handlers (list, run, info, cache, config, scan, resolve)
-│           └── tui/              # Ratatui TUI interface (app, ui, input, config_editor, settings, details, widgets, theme)
+│           └── tui/              # Ratatui TUI interface (app, ui, input, config_editor, settings, text_field, details, widgets, theme)
 ```
 
 ## Data Flow
@@ -240,21 +241,28 @@ entirely absent).
 `vhd::create_child_vhds` / `vhd::preexecute_vhdmake` both attempt `qemu-img create -f vpc -b
 <parent> -F vpc <child>` first, but this always fails — QEMU's `vpc` (VHD) format driver does not
 support backing files. In practice every child VHD write goes through `copy_or_reflink(parent,
-child)`: an opportunistic CoW clone (`cp --reflink=auto --sparse=always` on unix, near-instant on
-btrfs/XFS-reflink/APFS) falling back to a full `std::fs::copy` (~350-450 MB) on filesystems without
-CoW support (e.g. ext4). This runs on every launch (each session starts from a clean parent slate).
+child)`: an opportunistic, platform-specific CoW clone — Linux shells out to `cp --reflink=auto
+--sparse=always` (near-instant on btrfs/XFS-reflink), macOS shells out to `cp -c` (`clonefile(2)`,
+near-instant on APFS) since BSD `cp` has no `--reflink` flag — falling back to a full
+`std::fs::copy` (~350-450 MB) only on filesystems without CoW support (e.g. ext4). This runs on
+every launch (each session starts from a clean parent slate).
 Every child-VHD write is preceded by `ensure_within(base_dir, dest)` — a canonicalize +
 `starts_with` bounds check independent of the upstream config sanitizer.
 
 ### 86Box Config Adaptation (Play.cfg)
 
 INI-style config with hardware sections ([General], [Machine], [Video], [Hard disks], [Floppy and
-CD-ROM drives]). Path-bearing keys (`hdd_NN_fn`, `cdrom_NN_image_path`, `fdd_NN_fn`) are rewritten
-by `eighty_six_box_conf.rs`:
+CD-ROM drives]). Path-bearing keys (`hdd_NN_fn`, `cdrom_NN_image_path`, `fdd_NN_fn`, `mo_NN_fn`,
+`zip_NN_fn`, plus any other key whose value looks path-like — a fail-closed backstop) are rewritten
+by `eighty_six_box_conf.rs` via the shared `path_sanitizer::confine` primitive (see patterns.md
+"Shared Path Confinement"):
 - Bare VHD names (e.g. `W98-C.vhd`) are left as-is (passthrough) — the child VHD is created at
   `<game_dir>/<bare_name>` by `vhd::create_child_vhds()`, and 86Box resolves it via `--vmpath`.
-- Relative paths with parent-dir traversal have leading `../` stripped, becoming relative to the
-  cached game dir.
+- Everything else — relative paths (with or without leading `../` traversal), absolute paths,
+  drive-letter paths, and UNC paths — is unconditionally confined under the cached game dir:
+  `rewrite_value` returns `cached_dir.join(<validated path components>)`, never a raw or blanked
+  string. Leading `../` traversal lands relative to `cached_dir`; interior traversal, absolute, and
+  rooted forms are neutralized to `cached_dir` itself.
 - Backslashes are normalized to forward slashes; parent VHD name matching is case-insensitive.
 
 Launch: `86Box --vmpath <dir> --config <file> --noconfirm [--fullscreen]`.
