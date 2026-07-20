@@ -5,11 +5,11 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
-anyhow = "1.0.101"
-clap = { version = "4.5.57", features = ["derive"] }
+anyhow = "1.0.104"
+clap = { version = "4.6.3", features = ["derive"] }
 crossterm = "0.29.0"
 eisodos-core = { path = "../eisodos-core" }
 nucleo-matcher = { workspace = true }
-ratatui = "0.30.0"
+ratatui = "0.30.2"
 tracing = { workspace = true }
-tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
