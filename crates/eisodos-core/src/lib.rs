@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod catalog;
 pub mod config;
+pub(crate) mod path_sanitizer;
 pub mod resolver;
 pub mod runner;
 

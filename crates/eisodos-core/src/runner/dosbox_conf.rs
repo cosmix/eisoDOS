@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::path_sanitizer;
 use crate::EisodosError;
 
 /// Converts a Path to a string with forward slashes for DOSBox conf files.
@@ -43,7 +44,7 @@ fn adapt_conf_inner(
 
     let final_content = match super::dosbox_overrides::read_overrides(cached_dir)? {
         Some(overrides) if !overrides.is_empty() => {
-            super::dosbox_overrides::merge_overrides(&adapted, &overrides)
+            super::dosbox_overrides::merge_overrides(&adapted, &overrides, game_dir, cached_dir)
         }
         _ => adapted,
     };
@@ -358,7 +359,16 @@ fn parse_boot_dash_l(upper: &str) -> Option<char> {
     None
 }
 
-fn rewrite_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
+/// Rewrite a single `[autoexec]` line's MOUNT/IMGMOUNT/VHDMAKE path
+/// arguments (or `BOOT -l` syntax) via the same sanitization the main conf
+/// adapter applies.
+///
+/// `pub(super)` so `dosbox_overrides::merge_overrides` can route a
+/// zip-planted override's `autoexec_lines` through the identical rewrite
+/// path used for the game conf's own `[autoexec]` section (finding 2.1) —
+/// there must be exactly one way to turn an autoexec line into output, not
+/// a trusted path here and a raw-append path there.
+pub(super) fn rewrite_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
     let upper = line.to_uppercase();
 
     // DOSBox-X ignores the vanilla-DOSBox `BOOT -l <letter>` syntax.
@@ -368,73 +378,241 @@ fn rewrite_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
     }
 
     if upper.contains("MOUNT") || upper.contains("IMGMOUNT") || upper.contains("VHDMAKE") {
-        let mut result = String::new();
-        let mut in_quote = false;
-        let mut current_token = String::new();
-
-        for ch in line.chars() {
-            if ch == '"' {
-                if in_quote {
-                    let rewritten = rewrite_path_token(&current_token, game_dir, cached_dir);
-                    result.push_str(&rewritten);
-                    result.push('"');
-                    current_token.clear();
-                } else {
-                    result.push('"');
-                }
-                in_quote = !in_quote;
-            } else if in_quote {
-                current_token.push(ch);
-            } else {
-                result.push(ch);
-            }
-        }
-
-        if !current_token.is_empty() {
-            result.push_str(&current_token);
-        }
-
-        // Handle unquoted paths if no quoted paths were found in this line
-        if !line.contains('"') {
-            result = rewrite_unquoted_mount(&result, game_dir, cached_dir);
-        }
-
-        result
+        rewrite_mount_line(line, game_dir, cached_dir)
     } else {
         line.to_string()
     }
 }
 
-fn rewrite_unquoted_mount(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() < 3 {
-        return line.to_string();
-    }
+/// One whitespace- or quote-delimited argument of a MOUNT/IMGMOUNT/VHDMAKE
+/// line, plus whether it was double-quoted in the source. `quoted` is retained
+/// so a rewritten path — or a switch value that legitimately contained a space
+/// — is re-emitted with quotes, round-tripping legit lines to their original
+/// shape (finding 2.8).
+struct MountArg {
+    text: String,
+    quoted: bool,
+}
 
-    let mut result_parts: Vec<String> = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i >= 2
-            && (part.starts_with(".\\")
-                || part.starts_with("./")
-                || part.starts_with("..\\")
-                || part.starts_with("../"))
-            && !part.starts_with('-')
+/// Which mount command a line is, which fixes both its path-position layout
+/// and its set of value-consuming switches. `Other` is the fail-safe bucket
+/// for a line that merely *contains* the substring `MOUNT`/`IMGMOUNT`/`VHDMAKE`
+/// (e.g. an `echo`) without being one; it inherits MOUNT's positional layout
+/// and consumes no switch values, so no token is ever skipped past
+/// [`rewrite_path_token`].
+enum MountKind {
+    Mount,
+    ImgMount,
+    Vhdmake,
+    Other,
+}
+
+impl MountKind {
+    fn from_keyword(keyword: &str) -> Self {
+        match keyword
+            .trim_start_matches('@')
+            .to_ascii_uppercase()
+            .as_str()
         {
-            let rewritten = rewrite_path_token(part, game_dir, cached_dir);
-            // Absolute Linux paths start with '/' which DOS interprets as a
-            // switch character.  Quoting prevents IMGMOUNT/MOUNT/VHDMAKE from
-            // misreading the path as command-line options.
-            if rewritten.starts_with('/') {
-                result_parts.push(format!("\"{}\"", rewritten));
-            } else {
-                result_parts.push(rewritten);
-            }
-        } else {
-            result_parts.push(part.to_string());
+            "MOUNT" => Self::Mount,
+            "IMGMOUNT" => Self::ImgMount,
+            "VHDMAKE" => Self::Vhdmake,
+            _ => Self::Other,
         }
     }
 
-    result_parts.join(" ")
+    /// Switches that consume the following token as their (non-path) value, so
+    /// that value is passed through verbatim rather than mistaken for a mount
+    /// path. None of these values is ever a filesystem path DOSBox opens
+    /// (`-t iso`, `-size 512,63,16,520`, `-fs none`, ...), so passing them
+    /// through cannot leak a host path. Keeping the set accurate *per command*
+    /// is what lets a real image path that follows a switch still be confined
+    /// — finding 2.4's `past_flags` regression treated the token after *any*
+    /// switch as a non-path, which is false: DOSBox parses switches
+    /// order-independently, so `/etc/passwd` after `-t iso` is still a path.
+    fn consumes_value(&self, token: &str) -> bool {
+        let t = token.to_ascii_lowercase();
+        match self {
+            Self::Mount => matches!(
+                t.as_str(),
+                "-t" | "-size" | "-label" | "-freesize" | "-usecd" | "-o"
+            ),
+            Self::ImgMount => matches!(t.as_str(), "-t" | "-fs" | "-size" | "-o" | "-ide"),
+            Self::Vhdmake | Self::Other => false,
+        }
+    }
+
+    /// Standalone (no-value) switches, passed through unrewritten. Only VHDMAKE
+    /// treats a `/`-prefixed token as a switch (and only its exact `/q`),
+    /// because for MOUNT/IMGMOUNT a leading `/` marks a Unix absolute path that
+    /// MUST be confined, not skipped.
+    fn is_standalone_switch(&self, token: &str) -> bool {
+        match self {
+            Self::Vhdmake => token.starts_with('-') || token.eq_ignore_ascii_case("/q"),
+            _ => token.starts_with('-'),
+        }
+    }
+
+    /// Whether the `positional_index`-th positional argument (0-based, counting
+    /// only tokens that are neither the command keyword nor a switch/value) is
+    /// a path. VHDMAKE's positionals are all paths (parent, child, and any
+    /// extra — fail safe); MOUNT/IMGMOUNT reserve positional 0 for the drive
+    /// letter and treat the rest as paths (finding 2.7).
+    fn positional_is_path(&self, positional_index: usize) -> bool {
+        match self {
+            Self::Vhdmake => true,
+            _ => positional_index >= 1,
+        }
+    }
+}
+
+/// Split a MOUNT/IMGMOUNT/VHDMAKE line into quote-aware arguments in one pass.
+///
+/// A double-quote toggles "inside quotes" so a quoted argument may contain
+/// spaces; the surrounding quotes are stripped and recorded on [`MountArg`].
+/// An unbalanced (unclosed) quote is NOT special-cased: its trailing content is
+/// still emitted as a final argument (marked quoted) and therefore still flows
+/// through [`rewrite_path_token`], so a stray quote can never smuggle an
+/// unsanitized path (finding 2.5).
+fn tokenize_mount_line(line: &str) -> Vec<MountArg> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_quote = false;
+    let mut started = false;
+    let mut quoted = false;
+
+    for ch in line.chars() {
+        if ch == '"' {
+            in_quote = !in_quote;
+            quoted = true;
+            started = true;
+        } else if in_quote {
+            current.push(ch);
+            started = true;
+        } else if ch.is_whitespace() {
+            if started {
+                args.push(MountArg {
+                    text: std::mem::take(&mut current),
+                    quoted,
+                });
+                quoted = false;
+                started = false;
+            }
+        } else {
+            current.push(ch);
+            started = true;
+        }
+    }
+    if started {
+        args.push(MountArg {
+            text: current,
+            quoted,
+        });
+    }
+    args
+}
+
+/// Rewrite every path argument of a MOUNT/IMGMOUNT/VHDMAKE line, confining each
+/// into the cached game dir via [`rewrite_path_token`].
+///
+/// One quote-aware tokenizer pass classifies every argument uniformly, so
+/// quoted and unquoted tokens on the same line are handled identically — this
+/// closes the mixed-quoting bypass where an unquoted `/etc/passwd` sitting
+/// beside a quoted path was copied out raw (the old code chose a quoted OR an
+/// unquoted pass via `line.contains('"')`). An argument is excluded from
+/// rewriting only when it is a switch or a switch's value, never merely because
+/// it follows a switch, which closes the order-dependent `past_flags` bypass
+/// (finding 2.4). The keyword and drive letter are preserved verbatim.
+fn rewrite_mount_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
+    let args = tokenize_mount_line(line);
+    let Some(keyword) = args.first() else {
+        return line.to_string();
+    };
+    let kind = MountKind::from_keyword(&keyword.text);
+
+    let mut out: Vec<String> = Vec::with_capacity(args.len());
+    let mut positional_index = 0usize;
+    let mut skip_value = false;
+
+    for (i, arg) in args.iter().enumerate() {
+        if i == 0 {
+            out.push(emit_verbatim(arg));
+            continue;
+        }
+        if skip_value {
+            skip_value = false;
+            // Cross-variant guard: `consumes_value` is correct for DOSBox-X,
+            // but an `AnyDosbox` conf can also run under vanilla/Classic DOSBox
+            // (resolution priority DosboxX > Staging > Classic — a user may have
+            // only Classic), where some of those switches (notably IMGMOUNT
+            // `-ide`/`-o`) do NOT consume a value; Classic would then read this
+            // token as another image path and open it. A legitimate switch
+            // value (`iso`, `fat`, geometry like `512,63,16,520`, a label, an
+            // option string, an IDE position) is never a rooted host path, so
+            // confine only ROOTED values — this is a no-op for every real conf
+            // yet closes the leak for ALL emulator variants regardless of which
+            // switches each one actually consumes. Do not "simplify" this back
+            // to an unconditional verbatim emit.
+            if path_sanitizer::sanitize_relative(&arg.text).is_none() {
+                out.push(emit_path(arg, game_dir, cached_dir));
+            } else {
+                out.push(emit_verbatim(arg));
+            }
+            continue;
+        }
+        if kind.consumes_value(&arg.text) {
+            skip_value = true;
+            out.push(emit_verbatim(arg));
+            continue;
+        }
+        if kind.is_standalone_switch(&arg.text) {
+            out.push(emit_verbatim(arg));
+            continue;
+        }
+
+        let is_path = kind.positional_is_path(positional_index);
+        positional_index += 1;
+        if is_path {
+            out.push(emit_path(arg, game_dir, cached_dir));
+        } else {
+            out.push(emit_verbatim(arg));
+        }
+    }
+
+    out.join(" ")
+}
+
+/// Confine a path argument into the cached game dir via [`rewrite_path_token`]
+/// and re-quote it when needed (finding 2.8) or when the source token was
+/// quoted, so legit lines round-trip to their original shape.
+fn emit_path(arg: &MountArg, game_dir: &Path, cached_dir: &Path) -> String {
+    let rewritten = rewrite_path_token(&arg.text, game_dir, cached_dir);
+    if arg.quoted || needs_quoting(&rewritten) {
+        format!("\"{}\"", rewritten)
+    } else {
+        rewritten
+    }
+}
+
+/// Re-emit a non-path argument, restoring quotes if it was quoted in the source
+/// (so a quoted switch value containing a space survives).
+fn emit_verbatim(arg: &MountArg) -> String {
+    if arg.quoted {
+        format!("\"{}\"", arg.text)
+    } else {
+        arg.text.clone()
+    }
+}
+
+/// True when a rewritten MOUNT/IMGMOUNT/VHDMAKE path argument needs
+/// quoting to survive DOS command-line parsing unambiguously: a leading
+/// `/` looks like a switch character, and an embedded space would
+/// otherwise split the token into multiple arguments (finding 2.8 —
+/// `path_to_dosbox_string` on Windows yields e.g. `C:/Users/John Doe/...`,
+/// which doesn't start with `/`, so the old leading-`/`-only check missed
+/// it).
+fn needs_quoting(rewritten: &str) -> bool {
+    rewritten.starts_with('/') || rewritten.contains(' ')
 }
 
 /// Normalizes a path component for fuzzy matching by standardizing common
@@ -488,20 +666,30 @@ fn resolve_path_case_insensitive(base: &Path, relative: &str) -> PathBuf {
     current
 }
 
+/// Rewrite a single MOUNT/IMGMOUNT/VHDMAKE path argument.
+///
+/// Traversal and rootedness checks (absolute `/...`, drive-letter `C:...`,
+/// and UNC `\\server\share` paths, both before AND after stripping a
+/// leading `../` run, plus interior traversal) are delegated to the shared
+/// [`path_sanitizer::sanitize_relative`] — see that module for why the
+/// pre/post-strip double-check matters (finding 2.2). Anything it rejects
+/// is neutralized by redirecting into `cached_dir`, exactly as before.
+///
+/// What stays local to this adapter: a leading `../` run means the token
+/// resolves relative to `game_dir` (the collection root a level above the
+/// cached game dir) rather than `cached_dir` — this lets confs reference
+/// sibling collection paths — and the final path is always built via
+/// [`resolve_path_case_insensitive`], which only ever *appends* onto that
+/// base dir. That join is the structural backstop this file has always
+/// relied on: even if the sanitizer's validation were wrong, the result
+/// cannot land outside `base_dir`.
 fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String {
-    // Neutralize absolute (leading '/') and drive-letter (e.g. "C:...") tokens by
-    // redirecting them into the cached game dir. Passing them through verbatim would
-    // let a tampered conf from an untrusted collection MOUNT an arbitrary host path
-    // (e.g. `MOUNT C "/etc"`) and manipulate it via attacker-controlled autoexec DOS
-    // commands, escaping the cached-dir confinement the interior-traversal check below
-    // enforces. Redirecting (rather than dropping) keeps the MOUNT command
-    // syntactically valid while confining it to the cached dir.
-    if token.starts_with('/') || (token.len() > 1 && token.as_bytes().get(1) == Some(&b':')) {
-        tracing::warn!("Neutralizing absolute/drive-letter path: {}", token);
-        return path_to_dosbox_string(cached_dir);
-    }
+    let normalized = path_sanitizer::normalize_separators(token);
 
-    let normalized = token.replace('\\', "/");
+    let Some(relative) = path_sanitizer::sanitize_relative(token) else {
+        tracing::warn!("Neutralizing unsafe path token: {}", token);
+        return path_to_dosbox_string(cached_dir);
+    };
 
     let base_dir = if normalized.contains("../") {
         game_dir
@@ -509,29 +697,12 @@ fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String
         cached_dir
     };
 
-    let mut cleaned = normalized
-        .trim_start_matches("./")
-        .trim_start_matches(".\\");
-    while cleaned.starts_with("../") || cleaned.starts_with("..\\") {
-        cleaned = cleaned.trim_start_matches("../").trim_start_matches("..\\");
-    }
+    let cleaned = path_sanitizer::to_forward_slash_string(&relative);
 
-    // Neutralize interior path traversal by replacing the dangerous token with
-    // the safe cached_dir path. Returning the original token would allow the
-    // malicious path to survive into the rewritten conf and be executed by DOSBox.
-    let check_path = std::path::Path::new(cleaned);
-    if check_path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        tracing::warn!("Neutralizing path with interior traversal: {}", token);
-        return path_to_dosbox_string(cached_dir);
-    }
-
-    let result_path = if cleaned.is_empty() || cleaned == "." {
+    let result_path = if cleaned.is_empty() {
         base_dir.to_path_buf()
     } else {
-        resolve_path_case_insensitive(base_dir, cleaned)
+        resolve_path_case_insensitive(base_dir, &cleaned)
     };
 
     path_to_dosbox_string(&result_path)
@@ -622,6 +793,373 @@ exit
             r#"MOUNT C "{}""#,
             path_to_dosbox_string(cached_dir)
         )));
+    }
+
+    #[test]
+    fn test_dotdot_slashslash_prefix_confined() {
+        // Finding 2.2, ported to the DOSBox adapter: stripping one leading
+        // "../" from "..//etc/passwd" must not leave a residual-rooted
+        // "/etc/passwd" that escapes confinement.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"MOUNT C "..//etc/passwd""#;
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(!output.contains("/etc/passwd"));
+        assert!(output.contains(&format!(
+            r#"MOUNT C "{}""#,
+            path_to_dosbox_string(cached_dir)
+        )));
+    }
+
+    #[test]
+    fn test_unquoted_absolute_mount_sanitized() {
+        // Finding 2.4: a bare unquoted absolute path (no `.`-prefix) used
+        // to fall through `rewrite_unquoted_mount` completely unrewritten.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "MOUNT C /etc";
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(!output.contains("/etc"));
+        assert!(output.contains(&format!(
+            r#"MOUNT C "{}""#,
+            path_to_dosbox_string(cached_dir)
+        )));
+    }
+
+    #[test]
+    fn test_unquoted_drive_letter_mount_sanitized() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r"mount c C:\Windows";
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(!output.contains("C:"));
+        assert!(!output.contains("Windows"));
+        assert!(output.contains(&format!(
+            r#"mount c "{}""#,
+            path_to_dosbox_string(cached_dir)
+        )));
+    }
+
+    #[test]
+    fn test_unquoted_unc_mount_sanitized() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r"mount c \\server\share";
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(!output.contains("server"));
+        assert!(output.contains(&format!(
+            r#"mount c "{}""#,
+            path_to_dosbox_string(cached_dir)
+        )));
+    }
+
+    #[test]
+    fn test_unquoted_vhdmake_two_path_form_rewritten() {
+        // Finding 2.7: unquoted VHDMAKE's parent-VHD path sits at index 1
+        // (drive-letter-free, unlike MOUNT/IMGMOUNT), and used to be pushed
+        // through unrewritten because the old code only handled index >= 2.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r"VHDMAKE .\install.vhd .\child.vhd /q";
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(
+            output.contains(&path_to_dosbox_string(&cached_dir.join("install.vhd"))),
+            "VHDMAKE first (parent) path should be rewritten even unquoted: {}",
+            output
+        );
+        assert!(
+            output.contains(&path_to_dosbox_string(&cached_dir.join("child.vhd"))),
+            "VHDMAKE second (child) path should be rewritten even unquoted: {}",
+            output
+        );
+        assert!(
+            output.contains("/q"),
+            "Trailing /q flag must be preserved untouched: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_unbalanced_quote_leftover_sanitized() {
+        // Finding 2.5: an unclosed quote left `in_quote == true` at
+        // end-of-line, and the accumulated trailing token was appended raw
+        // — with the unquoted-fallback path also skipped because the line
+        // did technically contain a `"`. Nothing sanitized it.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"MOUNT C "/etc/passwd"#; // no closing quote
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(
+            !output.contains("/etc/passwd"),
+            "Unbalanced quote must not leak the raw trailing path: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_path_after_flag_confined() {
+        // Trigger A: DOSBox parses switches order-independently, so an image
+        // path can legitimately follow `-t iso`. The old `past_flags` guard
+        // treated everything after the first switch as a non-path and emitted
+        // `/etc/passwd` raw. It must now be confined, with `-t iso` intact.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let output = rewrite_line("IMGMOUNT D -t iso /etc/passwd", game_dir, cached_dir);
+
+        assert!(
+            !output.contains("/etc/passwd"),
+            "path after a flag must not be emitted raw: {}",
+            output
+        );
+        assert!(
+            output.contains(&format!(r#""{}""#, path_to_dosbox_string(cached_dir))),
+            "path after a flag must be confined to cached_dir: {}",
+            output
+        );
+        assert!(
+            output.contains("-t iso"),
+            "the switch and its value must be preserved: {}",
+            output
+        );
+        assert!(
+            output.starts_with("IMGMOUNT D "),
+            "keyword and drive letter must be preserved: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_mixed_quoted_unquoted_both_confined() {
+        // Trigger B: a quoted path beside an unquoted one on the same line. The
+        // old code chose either the quoted char-loop OR the unquoted pass via
+        // `line.contains('"')`, so the unquoted `/etc/passwd` was copied out
+        // raw. Both must now be confined in the single unified pass.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let output = rewrite_line(r#"IMGMOUNT D ".\a.vhd" /etc/passwd"#, game_dir, cached_dir);
+
+        assert!(
+            !output.contains("/etc/passwd"),
+            "unquoted path beside a quoted one must not leak raw: {}",
+            output
+        );
+        assert!(
+            output.contains(&path_to_dosbox_string(&cached_dir.join("a.vhd"))),
+            "quoted path must be confined: {}",
+            output
+        );
+        assert!(
+            output.contains(&format!(r#""{}""#, path_to_dosbox_string(cached_dir))),
+            "unquoted path must be confined to cached_dir: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_windows_path_after_flag_confined() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let output = rewrite_line(
+            r"IMGMOUNT D -t iso C:\Windows\System32",
+            game_dir,
+            cached_dir,
+        );
+
+        assert!(
+            !output.contains("C:"),
+            "drive-letter path must not leak: {}",
+            output
+        );
+        assert!(
+            !output.contains("Windows"),
+            "host path must not leak: {}",
+            output
+        );
+        assert!(
+            output.contains(&format!(r#""{}""#, path_to_dosbox_string(cached_dir))),
+            "path must be confined to cached_dir: {}",
+            output
+        );
+        assert!(
+            output.contains("-t iso"),
+            "switch value must survive: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_unc_path_after_flag_confined() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let output = rewrite_line(r"IMGMOUNT D -t iso \\server\share", game_dir, cached_dir);
+
+        assert!(
+            !output.contains("server"),
+            "UNC host must not leak: {}",
+            output
+        );
+        assert!(
+            output.contains(&format!(r#""{}""#, path_to_dosbox_string(cached_dir))),
+            "UNC path must be confined to cached_dir: {}",
+            output
+        );
+        assert!(
+            output.contains("-t iso"),
+            "switch value must survive: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_multi_image_cd_swap_confined_in_order() {
+        // Legit CD-swap list: IMGMOUNT accepts multiple image paths. Both must
+        // be confined, in the original order, with `-t iso` intact.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let output = rewrite_line(
+            r#"IMGMOUNT D ".\cd1.iso" ".\cd2.iso" -t iso"#,
+            game_dir,
+            cached_dir,
+        );
+
+        let cd1 = path_to_dosbox_string(&cached_dir.join("cd1.iso"));
+        let cd2 = path_to_dosbox_string(&cached_dir.join("cd2.iso"));
+        assert!(output.contains(&cd1), "cd1 must be confined: {}", output);
+        assert!(output.contains(&cd2), "cd2 must be confined: {}", output);
+        assert!(
+            output.find(&cd1) < output.find(&cd2),
+            "image order must be preserved: {}",
+            output
+        );
+        assert!(
+            output.contains("-t iso"),
+            "switch value must survive: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_unbalanced_quote_confined() {
+        // Finding 2.5, IMGMOUNT form: an unclosed quote's trailing content is
+        // still a token and must be confined, not emitted raw.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let output = rewrite_line(r#"IMGMOUNT D "/etc/passwd"#, game_dir, cached_dir);
+
+        assert!(
+            !output.contains("/etc/passwd"),
+            "unbalanced quote must not leak raw path: {}",
+            output
+        );
+        assert!(
+            output.contains(&path_to_dosbox_string(cached_dir)),
+            "unbalanced-quote token must be confined to cached_dir: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_imgmount_rooted_switch_value_confined() {
+        // S3 cross-variant guard: `-ide`/`-o` consume a value under DOSBox-X,
+        // but NOT under Classic DOSBox, where the following token is read as an
+        // image path. A rooted value must therefore be confined rather than
+        // emitted raw, so the leak is closed regardless of which variant runs.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        for input in [
+            r"IMGMOUNT D -ide /etc/passwd",
+            r"IMGMOUNT D -o /etc/passwd",
+            r"IMGMOUNT D -size /dev/x",
+        ] {
+            let output = rewrite_line(input, game_dir, cached_dir);
+            assert!(
+                !output.contains("/etc/passwd") && !output.contains("/dev/x"),
+                "rooted switch value must not be emitted raw for {:?}: {}",
+                input,
+                output
+            );
+            assert!(
+                output.contains(&path_to_dosbox_string(cached_dir)),
+                "rooted switch value must be confined to cached_dir for {:?}: {}",
+                input,
+                output
+            );
+        }
+    }
+
+    #[test]
+    fn test_legit_switch_values_pass_through_unchanged() {
+        // The S3 guard must be a no-op for real switch values: a type, label,
+        // or geometry is never a rooted path and must survive byte-for-byte.
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        assert!(
+            rewrite_line(r#"IMGMOUNT D ".\cd.iso" -t iso"#, game_dir, cached_dir)
+                .contains("-t iso")
+        );
+        assert!(
+            rewrite_line(r#"MOUNT C ".\game" -label MYDISK"#, game_dir, cached_dir)
+                .contains("-label MYDISK")
+        );
+        assert!(rewrite_line(
+            r#"IMGMOUNT C ".\c.vhd" -size 512,63,16,520 -fs none"#,
+            game_dir,
+            cached_dir
+        )
+        .contains("-size 512,63,16,520 -fs none"));
+    }
+
+    #[test]
+    fn test_mixed_separators_confined() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"MOUNT C ".\eXoDOS/kyra1""#;
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        assert!(output.contains(&format!(
+            r#"MOUNT C "{}""#,
+            path_to_dosbox_string(&cached_dir.join("eXoDOS/kyra1"))
+        )));
+    }
+
+    #[test]
+    fn test_needs_quoting_windows_path_with_spaces() {
+        // Finding 2.8, tested independent of host-OS path joining: a
+        // Windows-style rewritten path with a space must be quoted even
+        // though it doesn't start with '/' (path_to_dosbox_string on
+        // Windows yields e.g. "C:/Users/John Doe/...").
+        assert!(needs_quoting("C:/Users/John Doe/game"));
+    }
+
+    #[test]
+    fn test_needs_quoting_unix_absolute_path() {
+        assert!(needs_quoting("/cached/dir/game"));
+    }
+
+    #[test]
+    fn test_needs_quoting_plain_relative_no_space() {
+        assert!(!needs_quoting("eXoDOS/kyra1"));
     }
 
     #[test]

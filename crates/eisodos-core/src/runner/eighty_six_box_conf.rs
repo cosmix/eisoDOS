@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::path_sanitizer;
 use crate::EisodosError;
 
 /// Known child/runtime VHD filenames referenced by bare name in eXoWin9x 86Box
@@ -22,7 +23,13 @@ const PARENT_VHD_NAMES: &[&str] = &[
 /// 2. First file alphabetically among all `.cfg` files
 ///
 /// "86box_adapted.cfg" (our own output) is always skipped.
-pub fn find_cfg_file(dir: &Path) -> Result<PathBuf, EisodosError> {
+///
+/// Returns `Ok(None)` when the directory was read successfully but contains no
+/// `.cfg` file — the expected "fall back to the DOSBox-X path" case. A genuine
+/// I/O failure (permission denied, directory vanished, etc.) is returned as
+/// `Err` instead, so callers can distinguish "no .cfg here" from "couldn't
+/// even check" rather than conflating both into one `Err(_)` branch.
+pub fn find_cfg_file(dir: &Path) -> Result<Option<PathBuf>, EisodosError> {
     let mut cfg_files = Vec::new();
 
     for entry in fs::read_dir(dir).map_err(EisodosError::Io)? {
@@ -61,36 +68,40 @@ pub fn find_cfg_file(dir: &Path) -> Result<PathBuf, EisodosError> {
                 .map(|name| name.eq_ignore_ascii_case(preferred_name))
                 .unwrap_or(false)
         }) {
-            return Ok(preferred.clone());
+            return Ok(Some(preferred.clone()));
         }
     }
 
-    if let Some(first) = cfg_files.into_iter().next() {
-        return Ok(first);
-    }
-
-    Err(EisodosError::Runner(
-        "No .cfg file found in directory".to_string(),
-    ))
+    Ok(cfg_files.into_iter().next())
 }
 
 /// Adapt an 86Box config file for the given cached directory.
 ///
-/// Rewrites path values for these keys:
-/// - `hdd_NN_fn`, `cdrom_NN_image_path`, `fdd_NN_fn` (where NN is digits)
+/// Rewrites path values for the allowlisted path-bearing keys (`hdd_NN_fn`,
+/// `cdrom_NN_image_path`, `fdd_NN_fn`, `mo_NN_fn`, `zip_NN_fn`) AND, as a
+/// fail-closed backstop for keys this adapter doesn't yet recognize, any
+/// other key whose value looks path-like (contains a separator, `..`, or a
+/// drive-letter pattern — see [`crate::path_sanitizer::looks_path_like`]).
 ///
-/// Rewriting rules:
-/// - Values starting with `../../`: strip ALL leading `../` components; the
-///   remainder is a path relative to `cached_dir` (the Win9x collection
-///   structure is preserved inside the cache).
+/// Rewriting rules (shared with the DOSBox conf adapter via
+/// [`crate::path_sanitizer`]):
+/// - Values with leading `../` components (any depth): stripped, then
+///   confined under `cached_dir` — the remainder becomes a path relative to
+///   `cached_dir` (the Win9x collection structure is preserved inside the
+///   cache).
+/// - Interior traversal, absolute paths, UNC paths, and drive-letter paths
+///   are neutralized by redirecting into `cached_dir`, checked both before
+///   AND after leading-`../` stripping so a residual leading `/` (e.g.
+///   `..//etc/passwd` after stripping one `../`) cannot survive.
 /// - Bare filenames matching known child VHD names (case-insensitive):
 ///   passed through unchanged; 86Box resolves them via `--vmpath` and the
 ///   child VHD is created at launch time by the VHD module.
-/// - All values: backslashes replaced with forward slashes.
+/// - All other values: backslashes replaced with forward slashes.
 ///
 /// Output is written to `cached_dir/86box_adapted.cfg`.
 pub fn adapt_cfg(cached_dir: &Path) -> Result<PathBuf, EisodosError> {
-    let cfg_file = find_cfg_file(cached_dir)?;
+    let cfg_file = find_cfg_file(cached_dir)?
+        .ok_or_else(|| EisodosError::Runner("No .cfg file found in directory".to_string()))?;
 
     let content = fs::read_to_string(&cfg_file).map_err(EisodosError::Io)?;
 
@@ -104,44 +115,37 @@ pub fn adapt_cfg(cached_dir: &Path) -> Result<PathBuf, EisodosError> {
 
 /// Returns `true` when `key` is a path-bearing 86Box key we should rewrite.
 ///
-/// Recognised patterns:
+/// Recognised patterns (`NN` is one or more ASCII digits):
 /// - `hdd_NN_fn`            (hard disk image filename)
 /// - `cdrom_NN_image_path`  (CD-ROM image path)
 /// - `fdd_NN_fn`            (floppy disk image filename)
+/// - `mo_NN_fn`             (magneto-optical image filename)
+/// - `zip_NN_fn`            (ZIP removable-media image filename)
 ///
-/// `NN` is one or more ASCII digits.
+/// This allowlist is not the only protection — [`rewrite_cfg`] also applies
+/// [`crate::path_sanitizer::looks_path_like`] as a fail-closed backstop for
+/// keys not covered here (security review finding 2.6).
 fn is_path_key(key: &str) -> bool {
     let k = key.trim().to_ascii_lowercase();
 
-    // hdd_NN_fn
-    if let Some(rest) = k.strip_prefix("hdd_") {
-        if let Some(idx) = rest.find('_') {
-            let (digits, suffix) = rest.split_at(idx);
-            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && suffix == "_fn" {
-                return true;
-            }
-        }
-    }
+    const PATTERNS: &[(&str, &str)] = &[
+        ("hdd_", "_fn"),
+        ("fdd_", "_fn"),
+        ("mo_", "_fn"),
+        ("zip_", "_fn"),
+        ("cdrom_", "_image_path"),
+    ];
 
-    // cdrom_NN_image_path
-    if let Some(rest) = k.strip_prefix("cdrom_") {
-        if let Some(idx) = rest.find('_') {
-            let (digits, suffix) = rest.split_at(idx);
-            if !digits.is_empty()
-                && digits.chars().all(|c| c.is_ascii_digit())
-                && suffix == "_image_path"
-            {
-                return true;
-            }
-        }
-    }
-
-    // fdd_NN_fn
-    if let Some(rest) = k.strip_prefix("fdd_") {
-        if let Some(idx) = rest.find('_') {
-            let (digits, suffix) = rest.split_at(idx);
-            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && suffix == "_fn" {
-                return true;
+    for (prefix, suffix) in PATTERNS {
+        if let Some(rest) = k.strip_prefix(prefix) {
+            if let Some(idx) = rest.find('_') {
+                let (digits, found_suffix) = rest.split_at(idx);
+                if !digits.is_empty()
+                    && digits.chars().all(|c| c.is_ascii_digit())
+                    && found_suffix == *suffix
+                {
+                    return true;
+                }
             }
         }
     }
@@ -157,53 +161,24 @@ fn is_parent_vhd(basename: &str) -> bool {
 }
 
 /// Rewrite a single path value from an 86Box config.
-fn rewrite_value(value: &str, _cached_dir: &Path) -> String {
-    // Normalise backslashes first
-    let normalised = value.replace('\\', "/");
+///
+/// Bare filenames matching a known child VHD name pass through unqualified
+/// (86Box resolves them relative to `--vmpath` at launch time). Every other
+/// value is routed through the shared [`path_sanitizer::confine`], which
+/// strips leading `../` traversal, rejects interior traversal and rooted
+/// (absolute/UNC/drive-letter) forms both before AND after stripping, and
+/// rebuilds the result exclusively from validated path components joined
+/// onto `cached_dir` — this is what actually uses the `cached_dir`
+/// parameter, closing the finding-2.2 hole where it sat unused and the
+/// adapter returned a bare, unconfined string.
+fn rewrite_value(value: &str, cached_dir: &Path) -> String {
+    let normalised = path_sanitizer::normalize_separators(value);
 
-    // Reject absolute paths — they would escape the cached directory
-    if normalised.starts_with('/')
-        || (normalised.len() > 1 && normalised.as_bytes().get(1) == Some(&b':'))
-    {
-        tracing::warn!("Rejecting absolute path in 86Box config: {}", value);
-        return String::new();
-    }
-
-    // Strip all leading "../" components
-    let mut stripped = normalised.as_str();
-    while stripped.starts_with("../") {
-        stripped = &stripped[3..];
-    }
-    // Also handle the single bare ".." case (shouldn't appear, but guard anyway)
-    if stripped == ".." {
-        stripped = "";
-    }
-
-    // Reject interior path traversal (e.g. "eXoWin9x/../../etc/passwd")
-    let check_path = Path::new(stripped);
-    if check_path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        tracing::warn!("Neutralizing 86Box path with interior traversal: {}", value);
-        return String::new();
-    }
-
-    // After stripping, check whether the result is a bare filename that matches
-    // a known child VHD name. We only treat it as bare if there are no directory
-    // separators left in the stripped portion. Return as-is — 86Box resolves
-    // bare names via --vmpath, and the child VHD is created at launch time.
-    if !stripped.contains('/') && is_parent_vhd(stripped) {
-        return stripped.to_string();
-    }
-
-    // If there was no leading "../" at all, check if the *original* normalised
-    // value is a bare child VHD name (no separators) — pass it through unchanged.
-    if normalised == stripped && !normalised.contains('/') && is_parent_vhd(&normalised) {
+    if !normalised.contains('/') && is_parent_vhd(&normalised) {
         return normalised;
     }
 
-    stripped.to_string()
+    path_sanitizer::to_forward_slash_string(&path_sanitizer::confine(cached_dir, &normalised))
 }
 
 fn rewrite_cfg(content: &str, cached_dir: &Path) -> String {
@@ -220,8 +195,13 @@ fn rewrite_cfg(content: &str, cached_dir: &Path) -> String {
         }
 
         if let Some((key, value)) = trimmed.split_once('=') {
-            if is_path_key(key) {
-                let rewritten = rewrite_value(value.trim(), cached_dir);
+            let value = value.trim();
+            // Allowlisted path keys are always rewritten; any other key
+            // whose value merely looks path-like is rewritten too, as a
+            // fail-closed backstop for path-bearing keys the allowlist
+            // doesn't (yet) name (finding 2.6).
+            if is_path_key(key) || path_sanitizer::looks_path_like(value) {
+                let rewritten = rewrite_value(value, cached_dir);
                 result.push_str(key);
                 result.push('=');
                 result.push_str(&rewritten);
@@ -268,24 +248,26 @@ mod tests {
     #[test]
     fn test_relative_path_stripping() {
         let cached_dir = Path::new("/cache");
-        // ../../eXoWin9x/SomeGame/... → eXoWin9x/SomeGame/...
+        // ../../eXoWin9x/SomeGame/... → confined under cached_dir (the
+        // structural fix: every non-bare-VHD value is now rebased via
+        // `path_sanitizer::confine` rather than returned as a bare string).
         let result = rewrite_value("../../eXoWin9x/SomeGame/disk.img", cached_dir);
-        assert_eq!(result, "eXoWin9x/SomeGame/disk.img");
+        assert_eq!(result, "/cache/eXoWin9x/SomeGame/disk.img");
     }
 
     #[test]
     fn test_relative_path_many_leading_dotdot() {
         let cached_dir = Path::new("/cache");
-        // More than two levels of ../ should all be stripped
+        // More than two levels of ../ should all be stripped, then confined.
         let result = rewrite_value("../../../../deep/path/image.vhd", cached_dir);
-        assert_eq!(result, "deep/path/image.vhd");
+        assert_eq!(result, "/cache/deep/path/image.vhd");
     }
 
     #[test]
     fn test_backslash_normalisation() {
         let cached_dir = Path::new("/cache");
         let result = rewrite_value("..\\..\\eXoWin9x\\SomeGame\\disk.img", cached_dir);
-        assert_eq!(result, "eXoWin9x/SomeGame/disk.img");
+        assert_eq!(result, "/cache/eXoWin9x/SomeGame/disk.img");
     }
 
     #[test]
@@ -297,19 +279,25 @@ mod tests {
     }
 
     #[test]
-    fn test_non_path_value_unchanged() {
+    fn test_non_bare_value_confined_even_without_traversal() {
         let cached_dir = Path::new("/cache");
-        // A value with no leading ../ and not a known VHD name should pass through
+        // Not a known VHD name and no traversal — still confined under
+        // cached_dir, since confinement is now unconditional for anything
+        // that isn't a recognized bare VHD name (never return a raw string).
         let result = rewrite_value("somepath/to/file.img", cached_dir);
-        assert_eq!(result, "somepath/to/file.img");
+        assert_eq!(result, "/cache/somepath/to/file.img");
     }
 
     #[test]
     fn test_rewrite_rejects_interior_traversal() {
         let cached_dir = Path::new("/cache");
-        // Interior traversal should be neutralized (empty string)
+        // Interior traversal is neutralized by redirecting to cached_dir
+        // itself (matches the DOSBox adapter's existing redirect semantics).
         let result = rewrite_value("eXoWin9x/../../etc/passwd", cached_dir);
-        assert_eq!(result, "", "Interior traversal should be neutralized");
+        assert_eq!(
+            result, "/cache",
+            "Interior traversal should redirect to cached_dir"
+        );
     }
 
     #[test]
@@ -317,7 +305,10 @@ mod tests {
         let cached_dir = Path::new("/cache");
         // Absolute Unix path
         let result = rewrite_value("/etc/shadow", cached_dir);
-        assert_eq!(result, "", "Absolute path should be rejected");
+        assert_eq!(
+            result, "/cache",
+            "Absolute path should redirect to cached_dir"
+        );
     }
 
     #[test]
@@ -325,7 +316,39 @@ mod tests {
         let cached_dir = Path::new("/cache");
         // Windows-style absolute path
         let result = rewrite_value("C:\\Windows\\System32\\config", cached_dir);
-        assert_eq!(result, "", "Windows absolute path should be rejected");
+        assert_eq!(
+            result, "/cache",
+            "Windows absolute path should redirect to cached_dir"
+        );
+    }
+
+    #[test]
+    fn test_dotdot_slashslash_prefix_confined() {
+        // Finding 2.2: stripping one leading "../" from "..//etc/passwd"
+        // used to leave a residual-rooted "/etc/passwd" that the old
+        // pre-strip-only absolute check never re-examined, so it was
+        // returned byte-for-byte. Must now redirect into cached_dir.
+        let cached_dir = Path::new("/cache/mygame");
+        let result = rewrite_value("..//etc/passwd", cached_dir);
+        assert_eq!(result, "/cache/mygame");
+        assert!(!result.contains("/etc/passwd"));
+    }
+
+    #[test]
+    fn test_dotdot_backslash_prefix_confined() {
+        // Windows-native form of the same 2.2 bypass.
+        let cached_dir = Path::new("/cache/mygame");
+        let result = rewrite_value("..\\\\etc\\passwd", cached_dir);
+        assert_eq!(result, "/cache/mygame");
+        assert!(!result.contains("/etc/passwd"));
+    }
+
+    #[test]
+    fn test_unc_path_confined() {
+        let cached_dir = Path::new("/cache/mygame");
+        let result = rewrite_value("\\\\server\\share\\secrets", cached_dir);
+        assert_eq!(result, "/cache/mygame");
+        assert!(!result.contains("server"));
     }
 
     // ── is_path_key tests ───────────────────────────────────────────────────
@@ -354,6 +377,39 @@ mod tests {
         assert!(!is_path_key("fdd_01_type"));
     }
 
+    #[test]
+    fn test_is_path_key_mo_and_zip() {
+        assert!(is_path_key("mo_01_fn"));
+        assert!(is_path_key("MO_02_FN"));
+        assert!(!is_path_key("mo_01_type"));
+        assert!(is_path_key("zip_01_fn"));
+        assert!(is_path_key("zip_1_fn"));
+        assert!(!is_path_key("zip_01_type"));
+    }
+
+    // ── fail-closed heuristic (finding 2.6) ─────────────────────────────────
+
+    #[test]
+    fn test_rewrite_cfg_sanitizes_unknown_path_like_key() {
+        let cached_dir = Path::new("/cache/mygame");
+        let content = "[removable]\nsome_future_key=..//etc/passwd\n";
+        let output = rewrite_cfg(content, cached_dir);
+        assert!(
+            !output.contains("/etc/passwd"),
+            "Unknown key with a path-like value must still be sanitized: {}",
+            output
+        );
+        assert!(output.contains("some_future_key=/cache/mygame"));
+    }
+
+    #[test]
+    fn test_rewrite_cfg_leaves_unknown_non_path_key_untouched() {
+        let cached_dir = Path::new("/cache/mygame");
+        let content = "[general]\nsome_future_key = auto\n";
+        let output = rewrite_cfg(content, cached_dir);
+        assert!(output.contains("some_future_key = auto"));
+    }
+
     // ── find_cfg_file tests ─────────────────────────────────────────────────
 
     #[test]
@@ -364,7 +420,7 @@ mod tests {
         fs::write(temp_dir.path().join("Play.cfg"), "[machine]\n").unwrap();
         fs::write(temp_dir.path().join("other.cfg"), "[machine]\n").unwrap();
 
-        let found = find_cfg_file(temp_dir.path()).unwrap();
+        let found = find_cfg_file(temp_dir.path()).unwrap().unwrap();
         assert_eq!(
             found
                 .file_name()
@@ -382,7 +438,7 @@ mod tests {
         fs::write(temp_dir.path().join("86box.cfg"), "[machine]\n").unwrap();
         fs::write(temp_dir.path().join("zzz.cfg"), "[machine]\n").unwrap();
 
-        let found = find_cfg_file(temp_dir.path()).unwrap();
+        let found = find_cfg_file(temp_dir.path()).unwrap().unwrap();
         assert_eq!(
             found
                 .file_name()
@@ -397,13 +453,14 @@ mod tests {
     fn test_find_cfg_file_skips_adapted() {
         let temp_dir = TempDir::new().unwrap();
 
-        // Only the adapted file exists — should return an error
+        // Only the adapted file exists — not-found is `Ok(None)`, not an error.
         fs::write(temp_dir.path().join("86box_adapted.cfg"), "[machine]\n").unwrap();
 
         let result = find_cfg_file(temp_dir.path());
-        assert!(
-            result.is_err(),
-            "Should error when only adapted file exists"
+        assert_eq!(
+            result.unwrap(),
+            None,
+            "Should return Ok(None) when only adapted file exists"
         );
     }
 
@@ -414,7 +471,7 @@ mod tests {
         fs::write(temp_dir.path().join("zzz.cfg"), "[machine]\n").unwrap();
         fs::write(temp_dir.path().join("aaa.cfg"), "[machine]\n").unwrap();
 
-        let found = find_cfg_file(temp_dir.path()).unwrap();
+        let found = find_cfg_file(temp_dir.path()).unwrap().unwrap();
         assert_eq!(
             found
                 .file_name()
@@ -432,7 +489,7 @@ mod tests {
         // .CFG (uppercase) should still be found
         fs::write(temp_dir.path().join("Play.CFG"), "[machine]\n").unwrap();
 
-        let found = find_cfg_file(temp_dir.path()).unwrap();
+        let found = find_cfg_file(temp_dir.path()).unwrap().unwrap();
         assert_eq!(
             found
                 .file_name()
@@ -444,10 +501,38 @@ mod tests {
     }
 
     #[test]
-    fn test_find_cfg_file_missing() {
+    fn test_find_cfg_file_missing_returns_ok_none() {
+        // Not-found (empty/no-cfg directory) must be `Ok(None)`, not an `Err`,
+        // so callers can distinguish it from a genuine I/O failure below.
         let temp_dir = TempDir::new().unwrap();
         let result = find_cfg_file(temp_dir.path());
-        assert!(result.is_err());
+        assert_eq!(result.unwrap(), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_find_cfg_file_permission_denied_is_err() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = TempDir::new().unwrap();
+        let unreadable = temp_dir.path().join("locked");
+        fs::create_dir(&unreadable).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Skip under root (some CI containers run as root, where permission
+        // bits are bypassed and read_dir would unexpectedly succeed).
+        let is_root_or_bypassed = fs::read_dir(&unreadable).is_ok();
+        let result = find_cfg_file(&unreadable);
+        let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755));
+
+        if is_root_or_bypassed {
+            return;
+        }
+
+        assert!(
+            result.is_err(),
+            "A genuine I/O failure (permission denied) must be Err, not conflated with Ok(None)"
+        );
     }
 
     // ── adapt_cfg end-to-end test ───────────────────────────────────────────

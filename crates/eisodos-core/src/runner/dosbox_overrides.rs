@@ -3,6 +3,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::path_sanitizer;
 use crate::EisodosError;
 
 /// Parsed DOSBox INI configuration with section-based key-value storage
@@ -188,6 +189,25 @@ pub fn write_overrides(cached_dir: &Path, overrides: &DosboxIni) -> Result<(), E
     Ok(())
 }
 
+/// Sanitize an override value before it is emitted into the adapted conf.
+///
+/// Overrides normally come from the trusted, locally-authored TUI config
+/// editor — but the underlying `dosbox_overrides.conf` file lives inside
+/// `cached_dir`, which a tampered metadata zip can also write to (finding
+/// 2.1). A value that looks path-like is routed through the shared
+/// [`path_sanitizer::confine`] exactly as any other adapter-produced path
+/// would be; anything else (the TUI editor's actual field set — machine
+/// type, CPU core, booleans, etc. — none of which are paths) passes
+/// through unchanged.
+fn sanitize_override_value(value: &str, cached_dir: &Path) -> String {
+    let trimmed = value.trim();
+    if path_sanitizer::looks_path_like(trimmed) {
+        path_sanitizer::to_forward_slash_string(&path_sanitizer::confine(cached_dir, trimmed))
+    } else {
+        value.to_string()
+    }
+}
+
 /// Merge overrides into adapted DOSBox configuration content.
 ///
 /// Algorithm:
@@ -207,7 +227,23 @@ pub fn write_overrides(cached_dir: &Path, overrides: &DosboxIni) -> Result<(), E
 ///
 /// Preserves original key casing from adapted content when replacing values.
 /// Matches case-insensitively.
-pub fn merge_overrides(adapted_content: &str, overrides: &DosboxIni) -> String {
+///
+/// Every emitted override value is sanitized via [`sanitize_override_value`],
+/// and `overrides.autoexec_lines` are routed through
+/// [`super::dosbox_conf::rewrite_line`] — the same path-rewriting the game
+/// conf's own `[autoexec]` section goes through — rather than appended
+/// verbatim. Without this, a metadata zip that plants
+/// `dosbox_overrides.conf` in `cached_dir` (which `extract_game_metadata`
+/// writes into with no filename allowlist) could inject an unsanitized
+/// `MOUNT C "/"` autoexec line that bypassed every other protection in this
+/// adapter (finding 2.1 — the widest hole in the 2026-07-21 security
+/// review).
+pub fn merge_overrides(
+    adapted_content: &str,
+    overrides: &DosboxIni,
+    game_dir: &Path,
+    cached_dir: &Path,
+) -> String {
     let mut result = String::new();
     let mut current_section = String::new();
     let mut in_autoexec = false;
@@ -224,6 +260,7 @@ pub fn merge_overrides(adapted_content: &str, overrides: &DosboxIni) -> String {
                 &current_section,
                 &remaining_overrides,
                 &consumed_keys,
+                cached_dir,
             );
 
             let section = trimmed[1..trimmed.len() - 1].to_lowercase();
@@ -250,7 +287,8 @@ pub fn merge_overrides(adapted_content: &str, overrides: &DosboxIni) -> String {
                     .iter()
                     .find(|(k, _)| k.to_lowercase() == key_lower)
                 {
-                    result.push_str(&format!("{}={}\n", key_trimmed, override_entry.1));
+                    let value = sanitize_override_value(override_entry.1, cached_dir);
+                    result.push_str(&format!("{}={}\n", key_trimmed, value));
 
                     consumed_keys
                         .entry(current_section.clone())
@@ -270,6 +308,7 @@ pub fn merge_overrides(adapted_content: &str, overrides: &DosboxIni) -> String {
         &current_section,
         &remaining_overrides,
         &consumed_keys,
+        cached_dir,
     );
 
     for (section, keys) in &remaining_overrides {
@@ -292,6 +331,7 @@ pub fn merge_overrides(adapted_content: &str, overrides: &DosboxIni) -> String {
         }
         result.push_str(&format!("[{}]\n", section));
         for (key, value) in unconsumed {
+            let value = sanitize_override_value(value, cached_dir);
             result.push_str(&format!("{}={}\n", key, value));
         }
         result.push('\n');
@@ -303,7 +343,8 @@ pub fn merge_overrides(adapted_content: &str, overrides: &DosboxIni) -> String {
         }
         result.push_str("[autoexec]\n");
         for line in &overrides.autoexec_lines {
-            result.push_str(line);
+            let rewritten = super::dosbox_conf::rewrite_line(line, game_dir, cached_dir);
+            result.push_str(&rewritten);
             result.push('\n');
         }
     }
@@ -316,6 +357,7 @@ fn inject_unconsumed_for_section(
     section: &str,
     remaining_overrides: &BTreeMap<String, BTreeMap<String, String>>,
     consumed_keys: &BTreeMap<String, HashSet<String>>,
+    cached_dir: &Path,
 ) {
     if section.is_empty() || section == "autoexec" {
         return;
@@ -331,6 +373,7 @@ fn inject_unconsumed_for_section(
         let is_consumed = section_consumed.map(|c| c.contains(key)).unwrap_or(false);
 
         if !is_consumed {
+            let value = sanitize_override_value(value, cached_dir);
             result.push_str(&format!("{}={}\n", key, value));
         }
     }
@@ -448,7 +491,9 @@ c:
         let mut overrides = DosboxIni::default();
         overrides.set("sdl", "fullscreen", "true".to_string());
 
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert!(merged.contains("fullscreen=true"));
         assert!(!merged.contains("fullscreen=false"));
@@ -467,7 +512,9 @@ c:
         let mut overrides = DosboxIni::default();
         overrides.set("sdl", "output", "opengl".to_string());
 
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert!(merged.contains("fullscreen=false"));
         assert!(merged.contains("output=opengl"));
@@ -491,7 +538,9 @@ c:
         let mut overrides = DosboxIni::default();
         overrides.set("cpu", "core", "dynamic".to_string());
 
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert!(merged.contains("[cpu]"));
         assert!(merged.contains("core=dynamic"));
@@ -511,7 +560,9 @@ c:
             .autoexec_lines
             .push("set BLASTER=A220".to_string());
 
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert!(merged.contains("[autoexec]"));
         assert!(merged.contains("set BLASTER=A220"));
@@ -530,7 +581,9 @@ c:
 "#;
 
         let overrides = DosboxIni::default();
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert_eq!(
             merged.lines().collect::<Vec<_>>(),
@@ -550,7 +603,9 @@ c:
         let mut overrides = DosboxIni::default();
         overrides.set("sdl", "fullscreen", "true".to_string());
 
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert!(merged.contains("FullScreen=true"));
         assert!(!merged.contains("fullscreen=false"));
@@ -621,12 +676,96 @@ c:
 "#;
 
         let overrides = DosboxIni::default();
-        let merged = merge_overrides(adapted, &overrides);
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
 
         assert!(merged.contains("# This is a comment"));
         assert!(merged.contains("# Another comment"));
 
         let lines: Vec<&str> = merged.lines().collect();
         assert!(lines.iter().any(|l| l.is_empty()));
+    }
+
+    // ── finding 2.1: override injection via a tampered metadata zip ────────
+
+    #[test]
+    fn test_override_autoexec_root_mount_sanitized() {
+        // A tampered metadata zip can plant dosbox_overrides.conf in
+        // cached_dir (extract_game_metadata has no filename allowlist) with
+        // an [autoexec] line like `MOUNT C "/"`. autoexec_lines must be
+        // routed through the same rewrite_line sanitizer the game conf's
+        // own [autoexec] section uses, not appended verbatim.
+        let adapted = "[sdl]\nfullscreen=false\n\n[autoexec]\nc:\n";
+
+        let mut overrides = DosboxIni::default();
+        overrides.autoexec_lines.push(r#"MOUNT C "/""#.to_string());
+
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
+
+        assert!(
+            !merged.contains(r#"MOUNT C "/""#),
+            "A planted root mount must not survive verbatim: {}",
+            merged
+        );
+        assert!(
+            merged.contains(&format!(r#"MOUNT C "{}""#, cached_dir.to_string_lossy())),
+            "Override MOUNT should be confined to cached_dir like any other autoexec line: {}",
+            merged
+        );
+    }
+
+    #[test]
+    fn test_override_autoexec_traversal_sanitized() {
+        let adapted = "[sdl]\nfullscreen=false\n\n[autoexec]\nc:\n";
+
+        let mut overrides = DosboxIni::default();
+        overrides
+            .autoexec_lines
+            .push(r#"MOUNT C "..//etc/passwd""#.to_string());
+
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
+
+        assert!(
+            !merged.contains("/etc/passwd"),
+            "Planted autoexec traversal must be confined: {}",
+            merged
+        );
+    }
+
+    #[test]
+    fn test_override_key_value_absolute_path_confined() {
+        let adapted = "[sdl]\nfullscreen=false\n\n[autoexec]\nc:\n";
+
+        let mut overrides = DosboxIni::default();
+        overrides.set("mt32", "romdir", "/etc/passwd".to_string());
+
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
+
+        assert!(!merged.contains("/etc/passwd"));
+        assert!(merged.contains(&format!("romdir={}", cached_dir.to_string_lossy())));
+    }
+
+    #[test]
+    fn test_override_non_path_value_untouched() {
+        // The TUI config editor's legitimate override flow only ever sets
+        // non-path fields (machine type, CPU core, booleans, ...) — those
+        // must keep passing through unchanged.
+        let adapted = "[cpu]\ncore=auto\n\n[autoexec]\nc:\n";
+
+        let mut overrides = DosboxIni::default();
+        overrides.set("cpu", "core", "dynamic".to_string());
+
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+        let merged = merge_overrides(adapted, &overrides, game_dir, cached_dir);
+
+        assert!(merged.contains("core=dynamic"));
     }
 }
