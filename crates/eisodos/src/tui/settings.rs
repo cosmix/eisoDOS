@@ -6,6 +6,8 @@ use ratatui::{
 };
 
 use super::app::{App, SettingsForm, SETTINGS_FIELD_COUNT};
+use super::theme;
+use super::widgets;
 
 // --- Input handling ---
 
@@ -205,14 +207,14 @@ pub fn draw_settings(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(6), // logo
-            Constraint::Length(3), // title
-            Constraint::Min(0),    // form area
-            Constraint::Length(1), // help bar
+            Constraint::Length(widgets::HEADER_HEIGHT), // logo
+            Constraint::Length(3),                      // title
+            Constraint::Min(0),                         // form area
+            Constraint::Length(1),                      // help bar
         ])
         .split(f.area());
 
-    super::ui::render_logo(f, chunks[0]);
+    widgets::render_header(f, chunks[0], app.anim_tick, "configure your gateway");
     render_title(f, chunks[1]);
 
     let form = match &app.settings_form {
@@ -225,14 +227,17 @@ pub fn draw_settings(f: &mut Frame, app: &mut App) {
 }
 
 fn render_title(f: &mut Frame, area: Rect) {
-    let title =
-        Paragraph::new("  Configure eisodos settings. Press Ctrl+S to save, Esc to cancel.").block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::DarkGray))
-                .title(Line::from(" Settings ").fg(Color::Cyan).bold()),
-        );
+    let title = Paragraph::new(Line::from(Span::styled(
+        "  Configure eisodos settings. Press Ctrl+S to save, Esc to cancel.",
+        theme::fg(theme::DIM),
+    )))
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(theme::fg(theme::FAINT))
+            .title(theme::gradient_line(" ◈ SETTINGS ", theme::PHOSPHOR, true)),
+    );
     f.render_widget(title, area);
 }
 
@@ -269,9 +274,9 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
         let field_text = &form.fields[i];
 
         let border_style = if is_focused {
-            Style::default().fg(Color::Yellow)
+            theme::fg(theme::AMBER)
         } else {
-            Style::default().fg(Color::DarkGray)
+            theme::fg(theme::FAINT)
         };
 
         // Available width inside the bordered block (minus 2 for borders)
@@ -280,13 +285,11 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
         let (display_text, display_style, text_offset) = if field_text.is_empty() && !is_focused {
             (
                 placeholder.to_string(),
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::ITALIC),
+                theme::fg(theme::FAINT).add_modifier(Modifier::ITALIC),
                 0usize,
             )
         } else if field_text.is_empty() && is_focused {
-            (String::new(), Style::default(), 0usize)
+            (String::new(), theme::fg(theme::INK), 0usize)
         } else {
             // Viewport: ensure cursor is visible
             let char_count = field_text.chars().count();
@@ -300,21 +303,20 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
 
             let visible: String = field_text.chars().skip(offset).take(inner_width).collect();
 
-            (visible, Style::default(), offset)
+            (visible, theme::fg(theme::INK), offset)
         };
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .title(
-                Line::from(format!(" {} ", label))
-                    .fg(if is_focused {
-                        Color::Yellow
-                    } else {
-                        Color::DarkGray
-                    })
-                    .bold(),
-            )
+            .title(Line::from(Span::styled(
+                format!(" {} ", label),
+                if is_focused {
+                    theme::bold(theme::GOLD)
+                } else {
+                    theme::fg(theme::DIM)
+                },
+            )))
             .border_style(border_style);
 
         let paragraph = Paragraph::new(Span::styled(display_text, display_style)).block(block);
@@ -358,14 +360,18 @@ fn render_dosbox_picker(f: &mut Frame, form: &SettingsForm, field_area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, (label, _))| {
-            let style = if i == form.dosbox_pick_index {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+            let line = if i == form.dosbox_pick_index {
+                Line::from(vec![
+                    Span::styled("▶ ", theme::bold(theme::GOLD)),
+                    Span::styled(label.clone(), theme::bold(theme::GOLD)),
+                ])
             } else {
-                Style::default()
+                Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(label.clone(), theme::fg(theme::DIM)),
+                ])
             };
-            ListItem::new(Span::styled(label.as_str(), style))
+            ListItem::new(line)
         })
         .collect();
 
@@ -373,16 +379,24 @@ fn render_dosbox_picker(f: &mut Frame, form: &SettingsForm, field_area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Color::Yellow))
-            .title(Line::from(" Select DOSBox ").fg(Color::Cyan).bold()),
+            .border_style(theme::fg(theme::TEAL_DIM))
+            .title(Line::from(Span::styled(
+                " ◈ SELECT DOSBOX ",
+                theme::bold(theme::TEAL),
+            ))),
     );
 
     f.render_widget(list, picker_area);
 }
 
 fn render_help_bar(f: &mut Frame, area: Rect) {
-    let help = "Tab/Arrows: Navigate | Enter: Select DOSBox | Ctrl+S: Save | Esc: Cancel";
-    let paragraph = Paragraph::new(Span::styled(help, Style::default().fg(Color::DarkGray)));
+    const BINDINGS: &[(&str, &str)] = &[
+        ("⇥", "Navigate"),
+        ("↵", "Select DOSBox"),
+        ("^S", "Save"),
+        ("Esc", "Cancel"),
+    ];
+    let paragraph = Paragraph::new(Line::from(widgets::chip_spans(BINDINGS)));
     f.render_widget(paragraph, area);
 }
 

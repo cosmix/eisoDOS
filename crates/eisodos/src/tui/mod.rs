@@ -11,9 +11,12 @@ use std::panic;
 
 mod app;
 mod config_editor;
+mod details;
 mod input;
 mod settings;
+mod theme;
 mod ui;
+mod widgets;
 
 use app::App;
 

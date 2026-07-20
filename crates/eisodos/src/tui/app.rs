@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use eisodos_core::catalog::{Game, GameIndex};
-use eisodos_core::resolver::{self, resolve, resolve_for_platform, ResolvedDosbox};
+use eisodos_core::resolver::{
+    self, resolve, resolve_for_platform, resolve_variant, ResolvedDosbox,
+};
 use eisodos_core::runner::dosbox_overrides;
 use eisodos_core::{cache::CacheManager, runner, EisodosConfig, Platform};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -12,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -367,6 +369,11 @@ pub struct App {
     pub(super) screen: Screen,
     pub(super) settings_form: Option<SettingsForm>,
     pub(super) config_editor: Option<ConfigEditorState>,
+    /// Animation phase counter, advanced on idle event-loop ticks; drives
+    /// the logo sheen sweep, selection pulse and blinking search cursor.
+    pub(super) anim_tick: u64,
+    /// First visible row of the game list window (managed by the renderer).
+    pub(super) list_offset: usize,
     pending_reload: bool,
     matcher: Matcher,
 }
@@ -402,6 +409,8 @@ impl App {
             screen: Screen::Main,
             settings_form: None,
             config_editor: None,
+            anim_tick: 0,
+            list_offset: 0,
             pending_reload: false,
             matcher: Matcher::new(Config::DEFAULT),
         };
@@ -448,8 +457,10 @@ impl App {
                 break;
             }
 
-            // Wait up to 250ms for the first event
-            if event::poll(Duration::from_millis(250))? {
+            // Wait up to ~90ms for the first event; on timeout, advance the
+            // animation phase and redraw (terminal diffing keeps this cheap —
+            // only the sheen band and pulse cells actually change).
+            if event::poll(Duration::from_millis(90))? {
                 // Drain all queued events before rendering — collapses rapid
                 // key repeats (e.g. holding an arrow key) into a single frame.
                 loop {
@@ -473,6 +484,9 @@ impl App {
                         break;
                     }
                 }
+            } else {
+                self.anim_tick = self.anim_tick.wrapping_add(1);
+                needs_render = true;
             }
         }
         Ok(())
@@ -657,22 +671,31 @@ impl App {
             }
         };
 
-        // Use platform-aware resolution
-        let dosbox = match resolve_for_platform(&self.config, game_platform) {
-            Some(db) => db,
-            None => {
-                if game_platform == Platform::Win9x {
-                    self.message = Some(
-                        "86Box is required for Windows 9x games but was not found. \
-                         Install 86Box or set eighty_six_box_path in config."
-                            .to_string(),
-                    );
-                } else {
-                    self.message = Some("No DOSBox found. Cannot launch games.".to_string());
-                }
-                return Ok(());
+        // Pre-check: ensure some emulator is available for this platform.
+        // This provides a fast failure message before doing any expensive work.
+        if resolve_for_platform(&self.config, game_platform).is_none() {
+            if game_platform == Platform::Win9x {
+                self.message = Some(
+                    "No emulator found for Windows 9x games. \
+                     Install 86Box or DOSBox-X, or set paths in config."
+                        .to_string(),
+                );
+            } else {
+                self.message = Some("No DOSBox found. Cannot launch games.".to_string());
             }
-        };
+            return Ok(());
+        }
+
+        // Win9x games are best served by 86Box; if it is absent we still
+        // proceed via the DOSBox fallback, but surface a themed warning.
+        if game_platform == Platform::Win9x
+            && resolve_variant(&self.config, resolver::DosboxVariant::EightySixBox).is_none()
+        {
+            self.message = Some(
+                "86Box not found — running under DOSBox fallback (Win9x compatibility may vary)."
+                    .to_string(),
+            );
+        }
 
         // Recheck the correct root for this game's platform
         let root_available = match game_platform {
@@ -705,52 +728,125 @@ impl App {
         // Shared state for the background spinner thread.
         let progress = Arc::new(AtomicUsize::new(0));
         let total_files = Arc::new(AtomicUsize::new(0));
+        let bytes_extracted = Arc::new(AtomicU64::new(0));
+        let bytes_total = Arc::new(AtomicU64::new(0));
         let done = Arc::new(AtomicBool::new(false));
         let downloading = Arc::new(AtomicBool::new(!is_cached));
 
         let spinner_done = Arc::clone(&done);
         let spinner_progress = Arc::clone(&progress);
         let spinner_total = Arc::clone(&total_files);
+        let spinner_bytes = Arc::clone(&bytes_extracted);
+        let spinner_bytes_total = Arc::clone(&bytes_total);
         let spinner_downloading = Arc::clone(&downloading);
         let title_for_spinner = game.title.clone();
 
         let spinner_handle = std::thread::spawn(move || {
             const FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+            const DOT_TRACK_LEN: usize = 8;
+            const BAR_WIDTH: usize = 30;
+
             let mut tick: usize = 0;
             let mut stderr = io::stderr();
-            let mut was_downloading = true;
+            let mut extract_start: Option<std::time::Instant> = None;
+
             while !spinner_done.load(Ordering::Relaxed) {
                 let f = FRAMES[tick % FRAMES.len()];
                 let cur = spinner_progress.load(Ordering::Relaxed);
                 let tot = spinner_total.load(Ordering::Relaxed);
-                let is_downloading = cur == 0 && spinner_downloading.load(Ordering::Relaxed);
-                if is_downloading {
-                    let _ = write!(stderr, "\r\x1b[2K{} Downloading: {}", f, title_for_spinner);
-                } else if tot > 0 {
-                    if was_downloading {
-                        // Finalize the downloading line before moving to extracting.
-                        let _ = write!(
-                            stderr,
-                            "\r\x1b[2K\u{2714} Downloaded: {}\n",
-                            title_for_spinner
-                        );
+                let b_done = spinner_bytes.load(Ordering::Relaxed);
+                let b_total = spinner_bytes_total.load(Ordering::Relaxed);
+                let has_progress = tot > 0;
+
+                if has_progress {
+                    // Track when extraction started for elapsed/ETA.
+                    if extract_start.is_none() {
+                        extract_start = Some(std::time::Instant::now());
                     }
-                    let _ = write!(stderr, "\r\x1b[2K{} Extracting: {}/{} files", f, cur, tot);
+                    let elapsed_secs = extract_start
+                        .map(|t| t.elapsed().as_secs_f64())
+                        .unwrap_or(0.0);
+
+                    // Progress bar based on bytes for accurate percentage.
+                    let (pct, filled) = match b_total {
+                        0 => (cur * 100 / tot, (cur * BAR_WIDTH) / tot),
+                        _ => {
+                            let p = (b_done * 100 / b_total) as usize;
+                            let f = (b_done as usize * BAR_WIDTH) / b_total as usize;
+                            (p, f.min(BAR_WIDTH))
+                        }
+                    };
+                    let empty = BAR_WIDTH - filled;
+                    let bar: String = std::iter::repeat_n('█', filled)
+                        .chain(std::iter::repeat_n('░', empty))
+                        .collect();
+
+                    let elapsed_display = format_duration_secs(elapsed_secs as u64);
+
+                    // ETA based on byte throughput.
+                    let eta_display = if b_done > 0 && b_done < b_total {
+                        let rate = elapsed_secs / b_done as f64;
+                        let remaining = rate * (b_total - b_done) as f64;
+                        format!("~{} remaining", format_duration_secs(remaining as u64))
+                    } else if b_done >= b_total && b_total > 0 {
+                        "done".to_string()
+                    } else {
+                        "calculating\u{2026}".to_string()
+                    };
+
+                    let _ = write!(
+                        stderr,
+                        "\r\x1b[2K\x1b[36m{}\x1b[0m  \x1b[1mDownloading\x1b[0m  \x1b[33m{}\x1b[0m  {}/{}  {}%  [{}, {}]",
+                        f, bar, cur, tot, pct, elapsed_display, eta_display
+                    );
+                } else if spinner_downloading.load(Ordering::Relaxed) {
+                    // Indeterminate phase: metadata copy before game data size is known.
+                    let half = DOT_TRACK_LEN - 1;
+                    let pos_in_cycle = tick % (half * 2);
+                    let dot_pos = if pos_in_cycle <= half {
+                        pos_in_cycle
+                    } else {
+                        half * 2 - pos_in_cycle
+                    };
+                    let mut track = vec!['·'; DOT_TRACK_LEN];
+                    track[dot_pos] = '●';
+                    if dot_pos + 1 < DOT_TRACK_LEN {
+                        track[dot_pos + 1] = '◉';
+                    }
+                    let track_str: String = track.into_iter().collect();
+                    let _ = write!(
+                        stderr,
+                        "\r\x1b[2K\x1b[36m{}\x1b[0m  \x1b[1mDownloading\x1b[0m  [{}]  {}",
+                        f, track_str, title_for_spinner
+                    );
                 }
-                was_downloading = is_downloading;
+
                 let _ = stderr.flush();
                 tick += 1;
                 std::thread::sleep(Duration::from_millis(80));
+            }
+            // Final "Downloaded" line
+            if spinner_downloading.load(Ordering::Relaxed) || extract_start.is_some() {
+                let _ = write!(
+                    stderr,
+                    "\r\x1b[2K\x1b[32m\x1b[1m\u{2714}\x1b[0m  Downloaded: {}\n",
+                    title_for_spinner
+                );
+                let _ = stderr.flush();
             }
         });
 
         let cb_progress = Arc::clone(&progress);
         let cb_total = Arc::clone(&total_files);
+        let cb_bytes = Arc::clone(&bytes_extracted);
+        let cb_bytes_total = Arc::clone(&bytes_total);
         let cb_downloading = Arc::clone(&downloading);
-        let progress_cb = move |current: usize, total: usize| {
+        let progress_cb = move |current: usize, total: usize, b_done: u64, b_total: u64| {
             cb_downloading.store(false, Ordering::Relaxed);
             cb_total.store(total, Ordering::Relaxed);
             cb_progress.store(current, Ordering::Relaxed);
+            cb_bytes.store(b_done, Ordering::Relaxed);
+            cb_bytes_total.store(b_total, Ordering::Relaxed);
         };
         let prepare_result = runner::prepare_game(game, &self.config, Some(&progress_cb));
 
@@ -761,6 +857,25 @@ impl App {
 
         match prepare_result {
             Ok(prepared) => {
+                // Resolve the specific emulator for the variant detected during preparation.
+                let dosbox = match resolve_variant(&self.config, prepared.emulator_variant) {
+                    Some(db) => db,
+                    None => {
+                        eprintln!("No {} installation found", prepared.emulator_variant);
+                        self.message = Some(format!(
+                            "No {} found. Cannot launch game.",
+                            prepared.emulator_variant
+                        ));
+                        let _ = crossterm::terminal::disable_raw_mode();
+                        println!("\nPress Enter to return to the launcher...");
+                        let _ = io::stdin().read_line(&mut String::new());
+                        self.enter_tui()?;
+                        self.needs_redraw = true;
+                        self.refresh_cache_status()?;
+                        return Ok(());
+                    }
+                };
+
                 println!("Launching: {}", game.title);
                 match runner::launch_game(&prepared, &dosbox) {
                     Ok(status) => {
@@ -1258,6 +1373,22 @@ impl App {
     }
 }
 
+/// Convert a number of seconds into a short human-readable string, e.g. "1m 23s".
+fn format_duration_secs(secs: u64) -> String {
+    if secs >= 3600 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        format!("{}h {:02}m {:02}s", h, m, s)
+    } else if secs >= 60 {
+        let m = secs / 60;
+        let s = secs % 60;
+        format!("{}m {:02}s", m, s)
+    } else {
+        format!("{}s", secs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1309,6 +1440,8 @@ mod tests {
             screen: Screen::Main,
             settings_form: None,
             config_editor: None,
+            anim_tick: 0,
+            list_offset: 0,
             pending_reload: false,
             matcher: Matcher::new(Config::DEFAULT),
         }

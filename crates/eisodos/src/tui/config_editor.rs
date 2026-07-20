@@ -6,6 +6,8 @@ use ratatui::{
 };
 
 use super::app::{App, ConfigEditorState, ConfigField, ConfigFieldType};
+use super::theme;
+use super::widgets;
 
 pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
     match key.code {
@@ -246,14 +248,14 @@ pub fn draw_config_editor(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(6),
+            Constraint::Length(widgets::HEADER_HEIGHT),
             Constraint::Length(3),
             Constraint::Min(0),
             Constraint::Length(1),
         ])
         .split(f.area());
 
-    super::ui::render_logo(f, chunks[0]);
+    widgets::render_header(f, chunks[0], app.anim_tick, "dosbox.conf overrides");
 
     let editor = match &app.config_editor {
         Some(e) => e,
@@ -266,18 +268,24 @@ pub fn draw_config_editor(f: &mut Frame, app: &mut App) {
 }
 
 fn render_title(f: &mut Frame, editor: &ConfigEditorState, area: Rect) {
-    let title_text = format!("  Editing: {}", editor.game_title);
-    let variant_text = format!("DOSBox: {} ", editor.dosbox_variant);
+    let title_line = Line::from(vec![
+        Span::styled("  Editing: ", theme::fg(theme::DIM)),
+        Span::styled(editor.game_title.clone(), theme::bold(theme::INK)),
+    ]);
+    let variant_text = format!(" {} ", editor.dosbox_variant);
 
-    let title = Paragraph::new(title_text).block(
+    let title = Paragraph::new(title_line).block(
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Color::DarkGray))
-            .title(Line::from(" Config Editor ").fg(Color::Cyan).bold())
+            .border_style(theme::fg(theme::FAINT))
+            .title(theme::gradient_line(
+                " ◈ CONFIG EDITOR ",
+                theme::PHOSPHOR,
+                true,
+            ))
             .title_bottom(
-                Line::from(variant_text)
-                    .fg(Color::Cyan)
+                Line::from(Span::styled(variant_text, theme::fg(theme::TEAL_DIM)))
                     .alignment(Alignment::Right),
             ),
     );
@@ -327,8 +335,13 @@ fn render_form(f: &mut Frame, app: &mut App, area: Rect) {
         let field = &editor.fields[i];
 
         if field.group != current_group && area_idx < field_areas.len() {
-            let group_header = Line::from(field.group).fg(Color::Cyan).bold();
-            let paragraph = Paragraph::new(group_header);
+            let mut spans = vec![Span::styled("── ", theme::fg(theme::FAINT))];
+            spans.extend(theme::gradient_spans(
+                field.group,
+                &[theme::AMBER, theme::GOLD],
+                true,
+            ));
+            let paragraph = Paragraph::new(Line::from(spans));
             f.render_widget(paragraph, field_areas[area_idx]);
             area_idx += 1;
             current_group = field.group;
@@ -382,9 +395,9 @@ fn render_field(
     area: Rect,
 ) {
     let border_style = if is_focused {
-        Style::default().fg(Color::Yellow)
+        theme::fg(theme::AMBER)
     } else {
-        Style::default().fg(Color::DarkGray)
+        theme::fg(theme::FAINT)
     };
 
     let inner_width = area.width.saturating_sub(2) as usize;
@@ -397,9 +410,7 @@ fn render_field(
         };
         (
             placeholder.to_string(),
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::ITALIC),
+            theme::fg(theme::FAINT).add_modifier(Modifier::ITALIC),
             0usize,
         )
     } else {
@@ -418,21 +429,27 @@ fn render_field(
 
         let visible: String = field.value.chars().skip(offset).take(inner_width).collect();
 
-        (visible, Style::default(), offset)
+        (visible, theme::fg(theme::INK), offset)
     };
+
+    // Overridden fields carry a teal dot in their title so live overrides
+    // stand out from base values at a glance.
+    let mut title_spans = vec![Span::styled(
+        format!(" {} ", field.label),
+        if is_focused {
+            theme::bold(theme::GOLD)
+        } else {
+            theme::fg(theme::DIM)
+        },
+    )];
+    if !field.value.trim().is_empty() {
+        title_spans.push(Span::styled("● ", theme::fg(theme::TEAL)));
+    }
 
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .title(
-            Line::from(format!(" {} ", field.label))
-                .fg(if is_focused {
-                    Color::Yellow
-                } else {
-                    Color::DarkGray
-                })
-                .bold(),
-        )
+        .title(Line::from(title_spans))
         .border_style(border_style);
 
     let paragraph = Paragraph::new(Span::styled(display_text, display_style)).block(block);
@@ -469,14 +486,18 @@ fn render_picker(f: &mut Frame, editor: &ConfigEditorState, field_area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, option)| {
-            let style = if i == editor.picker_index {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+            let line = if i == editor.picker_index {
+                Line::from(vec![
+                    Span::styled("▶ ", theme::bold(theme::GOLD)),
+                    Span::styled((*option).to_string(), theme::bold(theme::GOLD)),
+                ])
             } else {
-                Style::default()
+                Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled((*option).to_string(), theme::fg(theme::DIM)),
+                ])
             };
-            ListItem::new(Span::styled(*option, style))
+            ListItem::new(line)
         })
         .collect();
 
@@ -484,16 +505,26 @@ fn render_picker(f: &mut Frame, editor: &ConfigEditorState, field_area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Color::Yellow))
-            .title(Line::from(" Select Value ").fg(Color::Cyan).bold()),
+            .border_style(theme::fg(theme::TEAL_DIM))
+            .title(Line::from(Span::styled(
+                " ◈ SELECT VALUE ",
+                theme::bold(theme::TEAL),
+            ))),
     );
 
     f.render_widget(list, picker_area);
 }
 
 fn render_help_bar(f: &mut Frame, area: Rect) {
-    let help = "Tab/Arrows: Navigate | Enter: Picker | Del: Clear | F4: Editor | Ctrl+S: Save | Esc: Cancel";
-    let paragraph = Paragraph::new(Span::styled(help, Style::default().fg(Color::DarkGray)));
+    const BINDINGS: &[(&str, &str)] = &[
+        ("⇥", "Navigate"),
+        ("↵", "Picker"),
+        ("Del", "Clear"),
+        ("F4", "Editor"),
+        ("^S", "Save"),
+        ("Esc", "Cancel"),
+    ];
+    let paragraph = Paragraph::new(Line::from(widgets::chip_spans(BINDINGS)));
     f.render_widget(paragraph, area);
 }
 

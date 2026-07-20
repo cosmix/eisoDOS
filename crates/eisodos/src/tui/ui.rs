@@ -1,19 +1,11 @@
 use ratatui::{
     prelude::*,
-    widgets::{
-        Block, BorderType, Borders, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
-    },
+    widgets::{Block, BorderType, Borders, Paragraph},
 };
 
 use super::app::{App, Screen};
-
-pub(super) const LOGO: &str = concat!(
-    "      _           ____   ___  ____  \n",
-    "  ___(_)___  ___ |  _ \\ / _ \\/ ___| \n",
-    " / _ \\ / __|/ _ \\| | | | | | \\___ \\ \n",
-    "|  __/ \\__ \\ (_) | |_| | |_| |___) |\n",
-    " \\___|_|___/\\___/|____/ \\___/|____/ ",
-);
+use super::theme;
+use super::widgets;
 
 pub(super) fn format_size(bytes: u64) -> String {
     const KB: u64 = 1024;
@@ -43,76 +35,62 @@ fn draw_main(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(6),
+            Constraint::Length(widgets::HEADER_HEIGHT),
             Constraint::Length(3),
             Constraint::Min(0),
             Constraint::Length(2),
         ])
         .split(f.area());
 
-    render_logo(f, chunks[0]);
+    let tagline = format!("{} games in catalog", app.games.len());
+    widgets::render_header(f, chunks[0], app.anim_tick, &tagline);
     render_search_bar(f, app, chunks[1]);
     render_main_area(f, app, chunks[2]);
     render_status_bar(f, app, chunks[3]);
 }
 
-pub(super) fn render_logo(f: &mut Frame, area: Rect) {
-    let logo_lines = LOGO.lines().count() as u16;
-    let logo_area = Rect {
-        height: logo_lines,
-        ..area
-    };
-    let logo = Paragraph::new(LOGO)
-        .style(Style::default().fg(Color::Cyan))
-        .alignment(Alignment::Center);
-    f.render_widget(logo, logo_area);
-
-    // Version on the line below the logo, right-aligned
-    if area.height > logo_lines {
-        let ver_area = Rect {
-            y: area.y + logo_lines,
-            height: 1,
-            ..area
-        };
-        let ver = Paragraph::new(Span::styled(
-            env!("EISODOS_VERSION"),
-            Style::default().fg(Color::DarkGray),
-        ))
-        .alignment(Alignment::Right);
-        f.render_widget(ver, ver_area);
-    }
-}
-
 fn render_search_bar(f: &mut Frame, app: &App, area: Rect) {
-    let search_text = format!("{}│", app.search_query);
-
-    let (title, border_color) = if app.search_query.is_empty() {
+    let (title_spans, border) = if app.search_query.is_empty() {
         (
-            Line::from(" Search ").fg(Color::Cyan).bold(),
-            Color::DarkGray,
+            vec![Span::styled(" ⌕ SEARCH ", theme::bold(theme::DIM))],
+            theme::FAINT,
         )
     } else if app.filtered.is_empty() {
         (
-            Line::from(" Search │ No results ")
-                .fg(Color::LightRed)
-                .bold(),
-            Color::LightRed,
+            vec![
+                Span::styled(" ⌕ SEARCH ", theme::bold(theme::RED)),
+                Span::styled("· no match ", theme::fg(theme::RED)),
+            ],
+            theme::scale(theme::RED, 0.7),
         )
     } else {
         (
-            Line::from(format!(" Search │ {} matches ", app.filtered.len()))
-                .fg(Color::Cyan)
-                .bold(),
-            Color::DarkGray,
+            {
+                let mut spans = theme::gradient_spans(" ⌕ SEARCH ", theme::PHOSPHOR, true);
+                spans.push(Span::styled(
+                    format!("· {} matches ", app.filtered.len()),
+                    theme::fg(theme::DIM),
+                ));
+                spans
+            },
+            theme::scale(theme::AMBER, 0.6),
         )
     };
 
-    let paragraph = Paragraph::new(search_text).block(
+    // Blinking block cursor, driven by the idle animation tick.
+    let cursor = if app.anim_tick % 8 < 4 { "▌" } else { " " };
+    let content = Line::from(vec![
+        Span::styled("❯ ", theme::bold(theme::GOLD)),
+        Span::styled(app.search_query.clone(), theme::bold(theme::INK)),
+        Span::styled(cursor, theme::fg(theme::AMBER)),
+    ]);
+
+    let paragraph = Paragraph::new(content).block(
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(border_color))
-            .title(title),
+            .border_style(theme::fg(border))
+            .title(Line::from(title_spans)),
     );
     f.render_widget(paragraph, area);
 }
@@ -124,267 +102,221 @@ fn render_main_area(f: &mut Frame, app: &mut App, area: Rect) {
         .split(area);
 
     render_game_list(f, app, main_chunks[0]);
-    render_detail_panel(f, app, main_chunks[1]);
+    super::details::render_detail_panel(f, app, main_chunks[1]);
+}
+
+fn list_title(app: &App) -> Line<'static> {
+    let label = if app.show_cached_only {
+        " ◈ CACHE "
+    } else {
+        " ◈ GAMES "
+    };
+    let mut spans = theme::gradient_spans(label, theme::PHOSPHOR, true);
+    spans.push(Span::styled(
+        format!("{} ", app.filtered.len()),
+        theme::bold(theme::INK),
+    ));
+    if app.show_cached_only {
+        spans.push(Span::styled(
+            format!("· {} ", format_size(app.cache_total_size)),
+            theme::fg(theme::TEAL),
+        ));
+    }
+    let platform_label = match app.platform_filter {
+        None => "ALL",
+        Some(eisodos_core::Platform::Dos) => "DOS",
+        Some(eisodos_core::Platform::Win3x) => "WIN3X",
+        Some(eisodos_core::Platform::Win9x) => "WIN9X",
+    };
+    spans.push(Span::styled(
+        format!("· {} · {} ", platform_label, app.sort_order),
+        theme::fg(theme::DIM),
+    ));
+    Line::from(spans)
 }
 
 fn render_game_list(f: &mut Frame, app: &mut App, area: Rect) {
-    // Content width: area minus borders (2) and highlight symbol (2)
-    let content_width = (area.width as usize).saturating_sub(4);
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let rows = area.height.saturating_sub(2) as usize;
+    let visible = (rows / 2).max(1);
+    let total = app.filtered.len();
 
-    let items: Vec<ListItem> = app
-        .filtered
-        .iter()
-        .map(|(game_idx, _)| {
-            let game = &app.games[*game_idx];
-            let is_cached = app.cached_set.contains(&game.id);
+    // Window bookkeeping: keep the selection inside the visible window.
+    if app.selected < app.list_offset {
+        app.list_offset = app.selected;
+    }
+    if app.selected + 1 > app.list_offset + visible {
+        app.list_offset = app.selected + 1 - visible;
+    }
+    let max_off = total.saturating_sub(visible);
+    if app.list_offset > max_off {
+        app.list_offset = max_off;
+    }
 
-            let (icon, icon_style) = if is_cached {
-                ("● ", Style::default().fg(Color::Green))
-            } else if !app.games_root_available {
-                ("○ ", Style::default().fg(Color::DarkGray))
-            } else {
-                ("  ", Style::default())
-            };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme::fg(theme::scale(theme::AMBER, 0.6)))
+        .title(list_title(app));
 
-            let title_style = if !app.games_root_available && !is_cached {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                Style::default().fg(Color::White)
-            };
+    if total == 0 {
+        f.render_widget(empty_list_paragraph(app, rows).block(block), area);
+        return;
+    }
 
-            let year = game.year().unwrap_or("Unknown");
-            let developer = game.developer.as_deref().unwrap_or("Unknown");
-            let genre = game.genre.as_deref().unwrap_or("");
+    let app = &*app;
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(visible * 2);
+    let end = (app.list_offset + visible).min(total);
+    for list_idx in app.list_offset..end {
+        let (line1, line2) = game_row(app, list_idx, inner_w);
+        lines.push(line1);
+        lines.push(line2);
+    }
 
-            let platform_badge = match game.platform {
-                eisodos_core::Platform::Dos => {
-                    Span::styled(" [DOS]", Style::default().fg(Color::Green))
-                }
-                eisodos_core::Platform::Win3x => {
-                    Span::styled(" [W3x]", Style::default().fg(Color::Magenta))
-                }
-                eisodos_core::Platform::Win9x => {
-                    Span::styled(" [W9x]", Style::default().fg(Color::Cyan))
-                }
-            };
+    f.render_widget(Paragraph::new(lines).block(block), area);
 
-            let line1 = if app.show_cached_only {
-                if let Some(&size_bytes) = app.cache_sizes.get(&game.id) {
-                    let size_str = format_size(size_bytes);
-                    let icon_w = 2;
-                    let badge_w = 6; // " [DOS]" or " [W3x]"
-                    let size_w = size_str.chars().count();
-                    // Reserve space for icon + badge + at least 1 gap char + size
-                    let title_max = content_width.saturating_sub(icon_w + badge_w + size_w + 1);
-                    let title_truncated: String = game.title.chars().take(title_max).collect();
-                    let title_w = title_truncated.chars().count();
-                    let pad = content_width.saturating_sub(icon_w + title_w + badge_w + size_w);
-
-                    Line::from(vec![
-                        Span::styled(icon, icon_style),
-                        Span::styled(title_truncated, title_style),
-                        platform_badge,
-                        Span::raw(" ".repeat(pad)),
-                        Span::styled(size_str, Style::default().fg(Color::Yellow)),
-                    ])
-                } else {
-                    Line::from(vec![
-                        Span::styled(icon, icon_style),
-                        Span::styled(game.title.clone(), title_style),
-                        platform_badge,
-                    ])
-                }
-            } else {
-                Line::from(vec![
-                    Span::styled(icon, icon_style),
-                    Span::styled(game.title.clone(), title_style),
-                    platform_badge,
-                ])
-            };
-
-            let meta = if genre.is_empty() {
-                format!("  {} · {}", year, developer)
-            } else {
-                format!("  {} · {} · {}", year, developer, genre)
-            };
-            let line2 = Line::from(Span::styled(meta, Style::default().fg(Color::DarkGray)));
-
-            ListItem::new(vec![line1, line2, Line::from("")])
-        })
-        .collect();
-
-    let platform_label = match app.platform_filter {
-        None => "All",
-        Some(eisodos_core::Platform::Dos) => "DOS",
-        Some(eisodos_core::Platform::Win3x) => "Win3x",
-        Some(eisodos_core::Platform::Win9x) => "Win9x",
+    // Gradient scrollbar over the right border column, inside the corners.
+    let bar_area = Rect {
+        x: area.x + area.width.saturating_sub(1),
+        y: area.y + 1,
+        width: 1,
+        height: area.height.saturating_sub(2),
     };
-
-    let title_text = if app.show_cached_only {
-        format!(
-            " Cached ({}) — {} — {} — Sort: {} ",
-            app.filtered.len(),
-            format_size(app.cache_total_size),
-            platform_label,
-            app.sort_order
-        )
-    } else {
-        format!(
-            " Games ({}) — {} — Sort: {} ",
-            app.filtered.len(),
-            platform_label,
-            app.sort_order
-        )
-    };
-
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::DarkGray))
-                .title(Line::from(title_text).fg(Color::Cyan).bold()),
-        )
-        .highlight_style(
-            Style::default()
-                .fg(Color::White)
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶ ");
-
-    f.render_stateful_widget(list, area, &mut app.list_state);
-
-    // Render scrollbar
-    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-        .begin_symbol(Some("↑"))
-        .end_symbol(Some("↓"));
-    let mut scroll_area = area;
-    // Inset by 1 on top/bottom to stay inside the block border
-    scroll_area.y += 1;
-    scroll_area.height = scroll_area.height.saturating_sub(2);
-    f.render_stateful_widget(scrollbar, scroll_area, &mut app.scroll_state);
+    widgets::render_scrollbar(f, bar_area, total, app.list_offset, visible);
 }
 
-fn render_detail_panel(f: &mut Frame, app: &App, area: Rect) {
-    let content = if let Some(game) = app.selected_game() {
-        format_game_details_styled(game)
-    } else {
-        vec![Line::from(Span::styled(
-            "No game selected",
-            Style::default().fg(Color::DarkGray),
-        ))]
-    };
-
-    let paragraph = Paragraph::new(content)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::DarkGray))
-                .title(Line::from(" Details ").fg(Color::Cyan).bold()),
-        )
-        .wrap(ratatui::widgets::Wrap { trim: true });
-
-    f.render_widget(paragraph, area);
-}
-
-fn rating_to_stars(rating: f32) -> String {
-    let clamped = rating.clamp(0.0, 5.0);
-    let full = clamped as usize;
-    let has_half = (clamped - full as f32) >= 0.5;
-    let empty = 5 - full - if has_half { 1 } else { 0 };
-    let mut s = String::with_capacity(5);
-    for _ in 0..full {
-        s.push('★');
-    }
-    if has_half {
-        s.push('☆');
-    }
-    for _ in 0..empty {
-        s.push('·');
-    }
-    s
-}
-
-fn format_game_details_styled(game: &eisodos_core::catalog::Game) -> Vec<Line<'static>> {
+fn empty_list_paragraph(app: &App, rows: usize) -> Paragraph<'static> {
     let mut lines: Vec<Line<'static>> = Vec::new();
-
-    // Title as header
-    lines.push(Line::from(Span::styled(
-        game.title.clone(),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(""));
-
-    let label_style = Style::default()
-        .fg(Color::Yellow)
-        .add_modifier(Modifier::BOLD);
-    let value_style = Style::default().fg(Color::White);
-
-    if let Some(dev) = &game.developer {
-        lines.push(Line::from(vec![
-            Span::styled("Developer: ", label_style),
-            Span::styled(dev.clone(), value_style),
-        ]));
+    for _ in 0..(rows / 2).saturating_sub(1) {
+        lines.push(Line::from(""));
     }
-
-    if let Some(pub_) = &game.publisher {
-        lines.push(Line::from(vec![
-            Span::styled("Publisher: ", label_style),
-            Span::styled(pub_.clone(), value_style),
-        ]));
+    if app.search_query.is_empty() {
+        lines.push(theme::gradient_line(
+            "no games indexed",
+            &[theme::DIM, theme::FAINT],
+            false,
+        ));
+        lines.push(Line::from(Span::styled(
+            "press F2 to configure your sources",
+            theme::fg(theme::FAINT),
+        )));
+    } else {
+        lines.push(theme::gradient_line(
+            "⌕ nothing matches",
+            &[theme::AMBER, theme::DIM],
+            false,
+        ));
+        lines.push(Line::from(Span::styled(
+            "Esc clears the search",
+            theme::fg(theme::FAINT),
+        )));
     }
+    Paragraph::new(lines).alignment(Alignment::Center)
+}
 
-    if let Some(genre) = &game.genre {
-        lines.push(Line::from(vec![
-            Span::styled("Genre: ", label_style),
-            Span::styled(genre.clone(), value_style),
-        ]));
+/// Build the two display lines for one game row: an alternating-tint row
+/// with cached glyph, title, platform pill and a dim metadata line — or a
+/// pulsing ember glow when selected.
+fn game_row(app: &App, list_idx: usize, inner_w: usize) -> (Line<'static>, Line<'static>) {
+    let game = &app.games[app.filtered[list_idx].0];
+    let is_cached = app.cached_set.contains(&game.id);
+    let is_selected = list_idx == app.selected;
+    let unavailable = !app.games_root_available && !is_cached;
+
+    let pulse = theme::pulse(app.anim_tick, 14);
+    let row_bg = if is_selected {
+        theme::lerp(theme::SELECT_LO, theme::SELECT_HI, pulse)
+    } else if list_idx.is_multiple_of(2) {
+        theme::BG0
+    } else {
+        theme::BG1
+    };
+    let bg = theme::c(row_bg);
+    let on_bg = |rgb: theme::Rgb| theme::fg(rgb).bg(bg);
+
+    let prefix = if is_selected {
+        Span::styled(
+            "▍ ",
+            theme::bold(theme::lerp(theme::AMBER, theme::GOLD, pulse)).bg(bg),
+        )
+    } else {
+        Span::styled("  ", Style::new().bg(bg))
+    };
+
+    let icon = if is_cached {
+        Span::styled("● ", on_bg(theme::TEAL))
+    } else if unavailable {
+        Span::styled("○ ", on_bg(theme::FAINT))
+    } else {
+        Span::styled("  ", Style::new().bg(bg))
+    };
+
+    // Right side: optional cache size, then the platform pill + margin.
+    let size_str = if app.show_cached_only {
+        app.cache_sizes.get(&game.id).map(|&b| format_size(b))
+    } else {
+        None
+    };
+    let size_w = size_str
+        .as_ref()
+        .map(|s| s.chars().count() + 1)
+        .unwrap_or(0);
+    let right_w = size_w + widgets::PILL_WIDTH + 1;
+
+    let title_max = inner_w.saturating_sub(4 + right_w + 1);
+    let title = theme::truncate(&game.title, title_max);
+    let title_w = title.chars().count();
+    let title_style = if is_selected {
+        theme::bold(theme::GOLD).bg(bg)
+    } else if unavailable {
+        on_bg(theme::FAINT)
+    } else {
+        on_bg(theme::INK)
+    };
+
+    let pad = inner_w.saturating_sub(4 + title_w + right_w);
+    let mut line1 = vec![
+        prefix,
+        icon,
+        Span::styled(title, title_style),
+        Span::styled(" ".repeat(pad), Style::new().bg(bg)),
+    ];
+    if let Some(size) = size_str {
+        line1.push(Span::styled(format!("{size} "), on_bg(theme::GOLD)));
     }
+    line1.push(widgets::platform_pill(game.platform));
+    line1.push(Span::styled(" ", Style::new().bg(bg)));
 
-    if let Some(date) = &game.release_date {
-        lines.push(Line::from(vec![
-            Span::styled("Release Date: ", label_style),
-            Span::styled(date.clone(), value_style),
-        ]));
+    // Metadata line: year · developer · genre, dimmed beneath the title.
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(year) = game.year() {
+        meta_parts.push(year.to_string());
     }
-
-    if let Some(rating) = game.rating {
-        let stars = rating_to_stars(rating);
-        lines.push(Line::from(vec![
-            Span::styled("Rating: ", label_style),
-            Span::styled(stars, Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!(" ({:.1}/5.0)", rating),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]));
+    if let Some(dev) = game.developer.as_deref() {
+        meta_parts.push(dev.to_string());
     }
-
-    lines.push(Line::from(vec![
-        Span::styled("Platform: ", label_style),
-        Span::styled(game.platform.to_string(), value_style),
-    ]));
-
-    if game.completed {
-        lines.push(Line::from(vec![
-            Span::styled("Status: ", label_style),
-            Span::styled("Completed", Style::default().fg(Color::Green)),
-        ]));
-    }
-
-    if let Some(notes) = &game.notes {
-        if !notes.is_empty() {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled("Notes:", label_style)));
-            lines.push(Line::from(Span::styled(notes.clone(), value_style)));
+    if let Some(genre) = game.genre.as_deref() {
+        if !genre.is_empty() {
+            meta_parts.push(genre.to_string());
         }
     }
+    let meta = theme::truncate(&meta_parts.join(" · "), inner_w.saturating_sub(5));
+    let meta_w = meta.chars().count();
+    let meta_style = if is_selected {
+        on_bg(theme::DIM)
+    } else {
+        on_bg(theme::FAINT)
+    };
+    let line2 = vec![
+        Span::styled("    ", Style::new().bg(bg)),
+        Span::styled(meta, meta_style),
+        Span::styled(
+            " ".repeat(inner_w.saturating_sub(4 + meta_w)),
+            Style::new().bg(bg),
+        ),
+    ];
 
-    lines
+    (Line::from(line1), Line::from(line2))
 }
 
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
@@ -393,55 +325,75 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    // Top line: separator
-    let separator = Block::default()
-        .borders(Borders::TOP)
-        .border_style(Style::default().fg(Color::Indexed(238)));
-    f.render_widget(separator, status_chunks[0]);
+    // Top line: a warm-to-cold gradient rule.
+    f.render_widget(
+        Paragraph::new(widgets::rule_line(area.width as usize, theme::SPECTRUM)),
+        status_chunks[0],
+    );
 
-    // Bottom line: left info + right keybindings
-    let bottom_chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(status_chunks[1]);
+    const BINDINGS: &[(&str, &str)] = &[
+        ("↵", "Launch"),
+        ("⇥", "Sort"),
+        ("^P", "Platform"),
+        ("^F", "Cached"),
+        ("Del", "Delete"),
+        ("F2", "Settings"),
+        ("F3", "Config"),
+        ("^Q", "Quit"),
+    ];
+    let chips_w = (widgets::chips_width(BINDINGS) as u16 + 1).min(status_chunks[1].width);
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(chips_w)])
+            .areas(status_chunks[1]);
 
-    let left_span = if let Some(ref msg) = app.message {
-        Span::styled(msg.clone(), Style::default().fg(Color::Yellow))
+    let left_spans: Vec<Span<'static>> = if let Some(ref msg) = app.message {
+        vec![
+            Span::styled(" ◆ ", theme::bold(theme::AMBER)),
+            Span::styled(msg.clone(), theme::fg(theme::AMBER)),
+        ]
     } else if app.show_cached_only {
-        Span::styled(
-            format!("Cache: {}", app.config.cache_dir.join("games").display()),
-            Style::default().fg(Color::Cyan),
-        )
+        vec![
+            Span::styled(" ● ", theme::fg(theme::TEAL)),
+            Span::styled(
+                app.config.cache_dir.join("games").display().to_string(),
+                theme::fg(theme::DIM),
+            ),
+        ]
     } else if !app.games_root_available {
         let sp = &app.config.source_path;
         let msg = if !sp.as_os_str().is_empty() {
-            format!("Games directory unavailable: {}", sp.display())
+            format!("games directory unavailable: {}", sp.display())
         } else {
-            "Games directory not configured".to_string()
+            "games directory not configured".to_string()
         };
-        Span::styled(msg, Style::default().fg(Color::LightRed))
+        vec![
+            Span::styled(" ○ ", theme::fg(theme::RED)),
+            Span::styled(msg, theme::fg(theme::RED)),
+        ]
     } else if let Some(ref dosbox) = app.dosbox {
-        Span::styled(
-            format!(
-                "{} ({}, {})",
-                dosbox.variant,
-                dosbox.source,
-                dosbox.path.display()
+        let dot = theme::lerp(
+            theme::TEAL_DIM,
+            theme::TEAL,
+            theme::pulse(app.anim_tick, 20),
+        );
+        vec![
+            Span::styled(" ● ", theme::fg(dot)),
+            Span::styled(format!("{} ", dosbox.variant), theme::bold(theme::TEAL_DIM)),
+            Span::styled(
+                format!("· {} · {}", dosbox.source, dosbox.path.display()),
+                theme::fg(theme::FAINT),
             ),
-            Style::default().fg(Color::Cyan),
-        )
+        ]
     } else {
-        Span::styled("No DOSBox found", Style::default().fg(Color::Cyan))
+        vec![
+            Span::styled(" ○ ", theme::fg(theme::RED)),
+            Span::styled("no DOSBox found", theme::fg(theme::RED)),
+        ]
     };
+    f.render_widget(Paragraph::new(Line::from(left_spans)), left_area);
 
-    let left = Paragraph::new(Line::from(vec![Span::raw(" "), left_span]));
-    f.render_widget(left, bottom_chunks[0]);
-
-    let keybindings = "Enter: Launch │ Tab: Sort │ ^P: Platform │ ^F: Cached │ Del: Delete │ F2: Settings │ F3: Config │ ^Q: Quit";
-    let right = Paragraph::new(Line::from(Span::styled(
-        keybindings,
-        Style::default().fg(Color::DarkGray),
-    )))
-    .alignment(Alignment::Right);
-    f.render_widget(right, bottom_chunks[1]);
+    f.render_widget(
+        Paragraph::new(Line::from(widgets::chip_spans(BINDINGS))).alignment(Alignment::Right),
+        right_area,
+    );
 }
