@@ -7,7 +7,7 @@ pub mod vhd;
 
 pub use copy::copy_game;
 pub use dosbox_conf::{adapt_conf, find_conf_file};
-pub use launch::launch;
+pub use launch::{describe_exit_status, launch};
 
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -16,7 +16,7 @@ use crate::cache::CacheManager;
 use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::catalog::GameIndex;
-use crate::resolver::{DosboxVariant, ResolvedDosbox};
+use crate::resolver::{DosboxVariant, EmulatorRequirement, ResolvedDosbox};
 use crate::{EisodosConfig, EisodosError};
 
 /// Result of preparing a game for launch.
@@ -27,10 +27,15 @@ pub struct PreparedGame {
     pub cached_dir: PathBuf,
     /// Whether game files were freshly copied/extracted (vs already cached).
     pub was_downloaded: bool,
-    /// The specific emulator variant detected for this game.
-    /// For Win9x games, determined by config file type (.cfg = 86Box, .conf = DOSBox-X).
-    /// For DOS/Win3x games, determined by the resolver.
-    pub emulator_variant: DosboxVariant,
+    /// The emulator this game requires. For Win9x games, determined by config
+    /// file type (.cfg = 86Box, .conf = DOSBox-X) and always `Specific` — an
+    /// incompatible substitute (e.g. Staging for a DOSBox-X-only VHD `vhdmake`
+    /// autoexec) must not be launched. For DOS/Win3x games, any DOSBox variant
+    /// works, so this is `AnyDosbox`.
+    pub emulator_requirement: EmulatorRequirement,
+    /// MT-32 ROM directory from config, carried through to the launch step so a
+    /// Flatpak-sandboxed emulator can be granted read access to it.
+    pub mt32_rom_dir: Option<PathBuf>,
 }
 
 fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
@@ -180,10 +185,10 @@ pub fn prepare_game(
 
     // Use the platform-appropriate games root for adapt_conf. Falls back to
     // cached_dir when source is unavailable (e.g. unmounted drive).
-    let (conf_path, emulator_variant) = if game.platform == Platform::Win9x {
+    let (conf_path, emulator_requirement) = if game.platform == Platform::Win9x {
         // Detect emulator type from config files present in the cached game directory.
-        match eighty_six_box_conf::find_cfg_file(&cached_dir) {
-            Ok(_) => {
+        match eighty_six_box_conf::find_cfg_file(&cached_dir)? {
+            Some(_) => {
                 // .cfg file found → 86Box path
                 tracing::info!("Detected 86Box config, adapting for 86Box");
                 let cfg = eighty_six_box_conf::adapt_cfg(&cached_dir)?;
@@ -191,9 +196,12 @@ pub fn prepare_game(
                 // Create child VHDs before launch
                 vhd::create_child_vhds(&cached_dir, &cfg)?;
 
-                (cfg, DosboxVariant::EightySixBox)
+                (
+                    cfg,
+                    EmulatorRequirement::Specific(DosboxVariant::EightySixBox),
+                )
             }
-            Err(_) => {
+            None => {
                 // No .cfg → DOSBox-X path (use standard dosbox conf adapter)
                 tracing::info!("No 86Box config found, adapting for DOSBox-X");
                 let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
@@ -215,7 +223,10 @@ pub fn prepare_game(
                 // skips the broken command.
                 vhd::preexecute_vhdmake(&conf)?;
 
-                (conf, DosboxVariant::DosboxX)
+                // This game's [autoexec] relies on DOSBox-X's vhdmake/VHD
+                // differencing — a DOSBox-X-exclusive feature. Staging/Classic
+                // cannot run it, so the requirement is exact, not "any DOSBox".
+                (conf, EmulatorRequirement::Specific(DosboxVariant::DosboxX))
             }
         }
     } else {
@@ -231,15 +242,17 @@ pub fn prepare_game(
             &cached_dir,
             config.mt32_rom_dir.as_deref(),
         )?;
-        // DOS/Win3x: variant will be determined by resolver; use DosboxX as default
-        (conf, DosboxVariant::DosboxX)
+        // DOS/Win3x: any DOSBox variant works; the resolver applies its usual
+        // DosboxX > Staging > Classic priority.
+        (conf, EmulatorRequirement::AnyDosbox)
     };
 
     Ok(PreparedGame {
         conf_path,
         cached_dir,
         was_downloaded: !was_cached,
-        emulator_variant,
+        emulator_requirement,
+        mt32_rom_dir: config.mt32_rom_dir.clone(),
     })
 }
 
@@ -249,7 +262,12 @@ pub fn launch_game(
     dosbox: &ResolvedDosbox,
 ) -> Result<ExitStatus, EisodosError> {
     tracing::info!("Launching {}", dosbox.variant);
-    launch::launch(dosbox, &prepared.conf_path, &prepared.cached_dir)
+    launch::launch(
+        dosbox,
+        &prepared.conf_path,
+        &prepared.cached_dir,
+        prepared.mt32_rom_dir.as_deref(),
+    )
 }
 
 /// Convenience wrapper: prepare and launch a game in one call.
@@ -265,9 +283,9 @@ pub fn run_game(
         tracing::info!("Game '{}' exited successfully", game.title);
     } else {
         tracing::warn!(
-            "Game '{}' exited with status: {:?}",
+            "Game '{}' exited abnormally: {}",
             game.title,
-            status.code()
+            describe_exit_status(&status)
         );
     }
 
@@ -333,8 +351,8 @@ pub fn update_cached_confs(
         let update_result = if game.platform == Platform::Win9x {
             // Detect emulator type from config files present in cached directory
             match eighty_six_box_conf::find_cfg_file(&cached_game.path) {
-                Ok(_) => eighty_six_box_conf::adapt_cfg(&cached_game.path),
-                Err(_) => {
+                Ok(Some(_)) => eighty_six_box_conf::adapt_cfg(&cached_game.path),
+                Ok(None) => {
                     let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
                     let root_folder_normalized = root_folder.replace('\\', "/");
                     let game_source_dir = games_root.join(&root_folder_normalized);
@@ -344,6 +362,10 @@ pub fn update_cached_confs(
                         config.mt32_rom_dir.as_deref(),
                     )
                 }
+                // A genuine I/O failure (permission denied, dir vanished) —
+                // propagate as this game's update error rather than silently
+                // rerouting into the DOSBox-X adaptation path.
+                Err(e) => Err(e),
             }
         } else {
             let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
