@@ -2,29 +2,19 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph},
 };
 
 use super::app::{App, SettingsForm, SETTINGS_FIELD_COUNT};
+use super::text_field::{self, TextFieldRef};
 use super::theme;
 use super::widgets;
 
 // --- Input handling ---
 
 pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
-    // Quit shortcuts work everywhere
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-            return Ok(true);
-        }
-        KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-            return Ok(true);
-        }
-        _ => {}
-    }
-
+    // Ctrl+C/Ctrl+Q quit shortcuts are handled centrally in input::handle_key
+    // before this function is ever called.
     let form = match app.settings_form.as_mut() {
         Some(f) => f,
         None => return Ok(false),
@@ -46,31 +36,16 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Ok(false)
         }
 
-        KeyCode::Up => {
+        KeyCode::Up | KeyCode::BackTab => {
             let form = app.settings_form.as_mut().unwrap();
-            if form.focused > 0 {
-                form.focused -= 1;
-            } else {
-                form.focused = SETTINGS_FIELD_COUNT - 1;
-            }
+            form.focused = text_field::focus_prev(form.focused, SETTINGS_FIELD_COUNT);
             form.cursor_pos = form.fields[form.focused].chars().count();
             Ok(false)
         }
 
         KeyCode::Down | KeyCode::Tab => {
             let form = app.settings_form.as_mut().unwrap();
-            form.focused = (form.focused + 1) % SETTINGS_FIELD_COUNT;
-            form.cursor_pos = form.fields[form.focused].chars().count();
-            Ok(false)
-        }
-
-        KeyCode::BackTab => {
-            let form = app.settings_form.as_mut().unwrap();
-            if form.focused > 0 {
-                form.focused -= 1;
-            } else {
-                form.focused = SETTINGS_FIELD_COUNT - 1;
-            }
+            form.focused = text_field::focus_next(form.focused, SETTINGS_FIELD_COUNT);
             form.cursor_pos = form.fields[form.focused].chars().count();
             Ok(false)
         }
@@ -87,30 +62,29 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Left => {
             let form = app.settings_form.as_mut().unwrap();
-            if form.cursor_pos > 0 {
-                form.cursor_pos -= 1;
-            }
+            let idx = form.focused;
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).move_left();
             Ok(false)
         }
 
         KeyCode::Right => {
             let form = app.settings_form.as_mut().unwrap();
-            let len = form.fields[form.focused].chars().count();
-            if form.cursor_pos < len {
-                form.cursor_pos += 1;
-            }
+            let idx = form.focused;
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).move_right();
             Ok(false)
         }
 
         KeyCode::Home => {
             let form = app.settings_form.as_mut().unwrap();
-            form.cursor_pos = 0;
+            let idx = form.focused;
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).move_home();
             Ok(false)
         }
 
         KeyCode::End => {
             let form = app.settings_form.as_mut().unwrap();
-            form.cursor_pos = form.fields[form.focused].chars().count();
+            let idx = form.focused;
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).move_end();
             Ok(false)
         }
 
@@ -119,13 +93,8 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             if form.focused == 3 {
                 return Ok(false);
             }
-            if form.cursor_pos > 0 {
-                let idx = form.focused;
-                let byte_pos = char_byte_index(&form.fields[idx], form.cursor_pos - 1);
-                let end_pos = char_byte_index(&form.fields[idx], form.cursor_pos);
-                form.fields[idx].replace_range(byte_pos..end_pos, "");
-                form.cursor_pos -= 1;
-            }
+            let idx = form.focused;
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).backspace();
             Ok(false)
         }
 
@@ -135,12 +104,7 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                 return Ok(false);
             }
             let idx = form.focused;
-            let len = form.fields[idx].chars().count();
-            if form.cursor_pos < len {
-                let byte_pos = char_byte_index(&form.fields[idx], form.cursor_pos);
-                let end_pos = char_byte_index(&form.fields[idx], form.cursor_pos + 1);
-                form.fields[idx].replace_range(byte_pos..end_pos, "");
-            }
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).delete_forward();
             Ok(false)
         }
 
@@ -155,9 +119,7 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                 return Ok(false);
             }
             let idx = form.focused;
-            let byte_pos = char_byte_index(&form.fields[idx], form.cursor_pos);
-            form.fields[idx].insert(byte_pos, c);
-            form.cursor_pos += 1;
+            TextFieldRef::new(&mut form.fields[idx], &mut form.cursor_pos).insert_char(c);
             Ok(false)
         }
 
@@ -291,18 +253,8 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
         } else if field_text.is_empty() && is_focused {
             (String::new(), theme::fg(theme::INK), 0usize)
         } else {
-            // Viewport: ensure cursor is visible
-            let char_count = field_text.chars().count();
-            let cursor = form.cursor_pos.min(char_count);
-
-            let offset = if is_focused && cursor >= inner_width {
-                cursor - inner_width + 1
-            } else {
-                0
-            };
-
-            let visible: String = field_text.chars().skip(offset).take(inner_width).collect();
-
+            let (visible, offset) =
+                text_field::viewport_slice(field_text, form.cursor_pos, is_focused, inner_width);
             (visible, theme::fg(theme::INK), offset)
         };
 
@@ -340,53 +292,19 @@ fn render_form(f: &mut Frame, form: &SettingsForm, area: Rect) {
 }
 
 fn render_dosbox_picker(f: &mut Frame, form: &SettingsForm, field_area: Rect) {
-    let picker_height = (form.detected_dosbox.len() as u16 + 2).min(8);
-    let picker_area = Rect::new(
-        field_area.x + 2,
-        field_area.y + 3, // just below the field
-        field_area.width.saturating_sub(4),
-        picker_height,
-    );
-
-    // Ensure picker doesn't go off-screen
-    if picker_area.y + picker_area.height > f.area().height {
-        return;
-    }
-
-    f.render_widget(Clear, picker_area);
-
-    let items: Vec<ListItem> = form
+    let labels: Vec<&str> = form
         .detected_dosbox
         .iter()
-        .enumerate()
-        .map(|(i, (label, _))| {
-            let line = if i == form.dosbox_pick_index {
-                Line::from(vec![
-                    Span::styled("▶ ", theme::bold(theme::GOLD)),
-                    Span::styled(label.clone(), theme::bold(theme::GOLD)),
-                ])
-            } else {
-                Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(label.clone(), theme::fg(theme::DIM)),
-                ])
-            };
-            ListItem::new(line)
-        })
+        .map(|(label, _)| label.as_str())
         .collect();
-
-    let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(theme::fg(theme::TEAL_DIM))
-            .title(Line::from(Span::styled(
-                " ◈ SELECT DOSBOX ",
-                theme::bold(theme::TEAL),
-            ))),
+    text_field::render_option_picker(
+        f,
+        field_area,
+        &labels,
+        form.dosbox_pick_index,
+        " ◈ SELECT DOSBOX ",
+        8,
     );
-
-    f.render_widget(list, picker_area);
 }
 
 fn render_help_bar(f: &mut Frame, area: Rect) {
@@ -398,13 +316,4 @@ fn render_help_bar(f: &mut Frame, area: Rect) {
     ];
     let paragraph = Paragraph::new(Line::from(widgets::chip_spans(BINDINGS)));
     f.render_widget(paragraph, area);
-}
-
-// --- Helpers ---
-
-fn char_byte_index(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len())
 }

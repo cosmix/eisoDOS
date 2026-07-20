@@ -4,11 +4,22 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::app::{App, Screen};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
+    // Ctrl+C/Ctrl+Q quit immediately from any screen or overlay.
+    if is_quit_shortcut(key) {
+        app.should_quit = true;
+        return Ok(true);
+    }
+
     match app.screen {
         Screen::Main => handle_main_key(app, key),
         Screen::Settings => super::settings::handle_settings_key(app, key),
         Screen::ConfigEditor => super::config_editor::handle_config_editor_key(app, key),
     }
+}
+
+fn is_quit_shortcut(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
+        && key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
 fn handle_main_key(app: &mut App, key: KeyEvent) -> Result<bool> {
@@ -101,16 +112,6 @@ fn handle_main_key(app: &mut App, key: KeyEvent) -> Result<bool> {
         KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.delete_cached()?;
             Ok(false)
-        }
-
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-            Ok(true)
-        }
-
-        KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-            Ok(true)
         }
 
         KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {

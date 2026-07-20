@@ -42,7 +42,7 @@ fn draw_main(f: &mut Frame, app: &mut App) {
         ])
         .split(f.area());
 
-    let tagline = format!("{} games in catalog", app.games.len());
+    let tagline = format!("{} games in catalog", app.index.games().len());
     widgets::render_header(f, chunks[0], app.anim_tick, &tagline);
     render_search_bar(f, app, chunks[1]);
     render_main_area(f, app, chunks[2]);
@@ -218,10 +218,10 @@ fn empty_list_paragraph(app: &App, rows: usize) -> Paragraph<'static> {
 /// with cached glyph, title, platform pill and a dim metadata line — or a
 /// pulsing ember glow when selected.
 fn game_row(app: &App, list_idx: usize, inner_w: usize) -> (Line<'static>, Line<'static>) {
-    let game = &app.games[app.filtered[list_idx].0];
+    let game = &app.index.games()[app.filtered[list_idx].0];
     let is_cached = app.cached_set.contains(&game.id);
     let is_selected = list_idx == app.selected;
-    let unavailable = !app.games_root_available && !is_cached;
+    let unavailable = !app.root_available_for(game.platform) && !is_cached;
 
     let pulse = theme::pulse(app.anim_tick, 14);
     let row_bg = if is_selected {
@@ -319,6 +319,34 @@ fn game_row(app: &App, list_idx: usize, inner_w: usize) -> (Line<'static>, Line<
     (Line::from(line1), Line::from(line2))
 }
 
+/// Root-unavailable banner text for the status bar, or `None` if the
+/// relevant collection root is fine. Uses the selected game's platform when
+/// there is one (each platform depends on its own configured source root —
+/// see finding 3.5); falls back to the DOS root when nothing is selected.
+fn root_unavailable_message(app: &App) -> Option<String> {
+    let platform = app
+        .selected_game()
+        .map(|g| g.platform)
+        .unwrap_or(eisodos_core::Platform::Dos);
+
+    if app.root_available_for(platform) {
+        return None;
+    }
+
+    let configured: Option<&std::path::Path> = match platform {
+        eisodos_core::Platform::Dos => Some(app.config.source_path.as_path()),
+        eisodos_core::Platform::Win3x => app.config.win3x_source_path.as_deref(),
+        eisodos_core::Platform::Win9x => app.config.win9x_source_path.as_deref(),
+    };
+
+    Some(match configured {
+        Some(p) if !p.as_os_str().is_empty() => {
+            format!("games directory unavailable: {}", p.display())
+        }
+        _ => "games directory not configured".to_string(),
+    })
+}
+
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let status_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -359,13 +387,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
                 theme::fg(theme::DIM),
             ),
         ]
-    } else if !app.games_root_available {
-        let sp = &app.config.source_path;
-        let msg = if !sp.as_os_str().is_empty() {
-            format!("games directory unavailable: {}", sp.display())
-        } else {
-            "games directory not configured".to_string()
-        };
+    } else if let Some(msg) = root_unavailable_message(app) {
         vec![
             Span::styled(" ○ ", theme::fg(theme::RED)),
             Span::styled(msg, theme::fg(theme::RED)),

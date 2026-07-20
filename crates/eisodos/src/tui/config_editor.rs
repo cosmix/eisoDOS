@@ -2,26 +2,17 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph},
 };
 
 use super::app::{App, ConfigEditorState, ConfigField, ConfigFieldType};
+use super::text_field::{self, TextFieldRef};
 use super::theme;
 use super::widgets;
 
 pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-            return Ok(true);
-        }
-        KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-            return Ok(true);
-        }
-        _ => {}
-    }
-
+    // Ctrl+C/Ctrl+Q quit shortcuts are handled centrally in input::handle_key
+    // before this function is ever called.
     let editor = match app.config_editor.as_mut() {
         Some(e) => e,
         None => return Ok(false),
@@ -47,37 +38,18 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Ok(false)
         }
 
-        KeyCode::Up => {
+        KeyCode::Up | KeyCode::BackTab => {
             let editor = app.config_editor.as_mut().unwrap();
-            if editor.focused > 0 {
-                editor.focused -= 1;
-            } else {
-                editor.focused = editor.fields.len() - 1;
-            }
-            let field_len = editor.fields[editor.focused].value.chars().count();
-            editor.cursor_pos = field_len;
-            adjust_scroll(editor);
-            Ok(false)
-        }
-
-        KeyCode::BackTab => {
-            let editor = app.config_editor.as_mut().unwrap();
-            if editor.focused > 0 {
-                editor.focused -= 1;
-            } else {
-                editor.focused = editor.fields.len() - 1;
-            }
-            let field_len = editor.fields[editor.focused].value.chars().count();
-            editor.cursor_pos = field_len;
+            editor.focused = text_field::focus_prev(editor.focused, editor.fields.len());
+            editor.cursor_pos = editor.fields[editor.focused].value.chars().count();
             adjust_scroll(editor);
             Ok(false)
         }
 
         KeyCode::Down | KeyCode::Tab => {
             let editor = app.config_editor.as_mut().unwrap();
-            editor.focused = (editor.focused + 1) % editor.fields.len();
-            let field_len = editor.fields[editor.focused].value.chars().count();
-            editor.cursor_pos = field_len;
+            editor.focused = text_field::focus_next(editor.focused, editor.fields.len());
+            editor.cursor_pos = editor.fields[editor.focused].value.chars().count();
             adjust_scroll(editor);
             Ok(false)
         }
@@ -99,9 +71,10 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             if matches!(
                 editor.fields[editor.focused].field_type,
                 ConfigFieldType::Text
-            ) && editor.cursor_pos > 0
-            {
-                editor.cursor_pos -= 1;
+            ) {
+                let idx = editor.focused;
+                TextFieldRef::new(&mut editor.fields[idx].value, &mut editor.cursor_pos)
+                    .move_left();
             }
             Ok(false)
         }
@@ -112,10 +85,9 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                 editor.fields[editor.focused].field_type,
                 ConfigFieldType::Text
             ) {
-                let field_len = editor.fields[editor.focused].value.chars().count();
-                if editor.cursor_pos < field_len {
-                    editor.cursor_pos += 1;
-                }
+                let idx = editor.focused;
+                TextFieldRef::new(&mut editor.fields[idx].value, &mut editor.cursor_pos)
+                    .move_right();
             }
             Ok(false)
         }
@@ -126,7 +98,9 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                 editor.fields[editor.focused].field_type,
                 ConfigFieldType::Text
             ) {
-                editor.cursor_pos = 0;
+                let idx = editor.focused;
+                TextFieldRef::new(&mut editor.fields[idx].value, &mut editor.cursor_pos)
+                    .move_home();
             }
             Ok(false)
         }
@@ -137,7 +111,8 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                 editor.fields[editor.focused].field_type,
                 ConfigFieldType::Text
             ) {
-                editor.cursor_pos = editor.fields[editor.focused].value.chars().count();
+                let idx = editor.focused;
+                TextFieldRef::new(&mut editor.fields[idx].value, &mut editor.cursor_pos).move_end();
             }
             Ok(false)
         }
@@ -147,15 +122,10 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             if matches!(
                 editor.fields[editor.focused].field_type,
                 ConfigFieldType::Text
-            ) && editor.cursor_pos > 0
-            {
+            ) {
                 let idx = editor.focused;
-                let byte_pos = char_byte_index(&editor.fields[idx].value, editor.cursor_pos - 1);
-                let end_pos = char_byte_index(&editor.fields[idx].value, editor.cursor_pos);
-                editor.fields[idx]
-                    .value
-                    .replace_range(byte_pos..end_pos, "");
-                editor.cursor_pos -= 1;
+                TextFieldRef::new(&mut editor.fields[idx].value, &mut editor.cursor_pos)
+                    .backspace();
             }
             Ok(false)
         }
@@ -175,9 +145,8 @@ pub fn handle_config_editor_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                 ConfigFieldType::Text
             ) {
                 let idx = editor.focused;
-                let byte_pos = char_byte_index(&editor.fields[idx].value, editor.cursor_pos);
-                editor.fields[idx].value.insert(byte_pos, c);
-                editor.cursor_pos += 1;
+                TextFieldRef::new(&mut editor.fields[idx].value, &mut editor.cursor_pos)
+                    .insert_char(c);
             }
             Ok(false)
         }
@@ -414,21 +383,8 @@ fn render_field(
             0usize,
         )
     } else {
-        let char_count = field.value.chars().count();
-        let cursor = if is_focused {
-            editor.cursor_pos.min(char_count)
-        } else {
-            0
-        };
-
-        let offset = if is_focused && cursor >= inner_width {
-            cursor - inner_width + 1
-        } else {
-            0
-        };
-
-        let visible: String = field.value.chars().skip(offset).take(inner_width).collect();
-
+        let (visible, offset) =
+            text_field::viewport_slice(&field.value, editor.cursor_pos, is_focused, inner_width);
         (visible, theme::fg(theme::INK), offset)
     };
 
@@ -468,51 +424,14 @@ fn render_picker(f: &mut Frame, editor: &ConfigEditorState, field_area: Rect) {
         _ => return,
     };
 
-    let picker_height = (options.len() as u16 + 2).min(10);
-    let picker_area = Rect::new(
-        field_area.x + 2,
-        field_area.y + 3,
-        field_area.width.saturating_sub(4),
-        picker_height,
+    text_field::render_option_picker(
+        f,
+        field_area,
+        options,
+        editor.picker_index,
+        " ◈ SELECT VALUE ",
+        10,
     );
-
-    if picker_area.y + picker_area.height > f.area().height {
-        return;
-    }
-
-    f.render_widget(Clear, picker_area);
-
-    let items: Vec<ListItem> = options
-        .iter()
-        .enumerate()
-        .map(|(i, option)| {
-            let line = if i == editor.picker_index {
-                Line::from(vec![
-                    Span::styled("▶ ", theme::bold(theme::GOLD)),
-                    Span::styled((*option).to_string(), theme::bold(theme::GOLD)),
-                ])
-            } else {
-                Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled((*option).to_string(), theme::fg(theme::DIM)),
-                ])
-            };
-            ListItem::new(line)
-        })
-        .collect();
-
-    let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(theme::fg(theme::TEAL_DIM))
-            .title(Line::from(Span::styled(
-                " ◈ SELECT VALUE ",
-                theme::bold(theme::TEAL),
-            ))),
-    );
-
-    f.render_widget(list, picker_area);
 }
 
 fn render_help_bar(f: &mut Frame, area: Rect) {
@@ -526,13 +445,6 @@ fn render_help_bar(f: &mut Frame, area: Rect) {
     ];
     let paragraph = Paragraph::new(Line::from(widgets::chip_spans(BINDINGS)));
     f.render_widget(paragraph, area);
-}
-
-fn char_byte_index(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len())
 }
 
 #[cfg(test)]

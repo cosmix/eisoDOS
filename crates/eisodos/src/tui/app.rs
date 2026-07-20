@@ -2,14 +2,12 @@ use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEventKind};
 use eisodos_core::catalog::{Game, GameIndex};
 use eisodos_core::resolver::{
-    self, resolve, resolve_for_platform, resolve_variant, ResolvedDosbox,
+    self, resolve, resolve_for_platform, resolve_requirement, resolve_variant, ResolvedDosbox,
 };
 use eisodos_core::runner::dosbox_overrides;
-use eisodos_core::{cache::CacheManager, runner, EisodosConfig, Platform};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use eisodos_core::{cache::CacheManager, runner, EisodosConfig, EisodosError, Platform};
+use nucleo_matcher::{Config, Matcher};
 use ratatui::prelude::*;
-use ratatui::widgets::{ListState, ScrollbarState};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
@@ -348,7 +346,7 @@ fn parse_command_line(command: &str) -> Option<(String, Vec<String>)> {
 }
 
 pub struct App {
-    pub(super) games: Vec<Game>,
+    pub(super) index: GameIndex,
     pub(super) filtered: Vec<(usize, u32)>,
     pub(super) selected: usize,
     pub(super) search_query: String,
@@ -357,15 +355,15 @@ pub struct App {
     pub(super) cache_total_size: u64,
     pub(super) config: EisodosConfig,
     pub(super) dosbox: Option<ResolvedDosbox>,
-    pub(super) games_root_available: bool,
+    pub(super) dos_root_available: bool,
+    pub(super) win3x_root_available: bool,
+    pub(super) win9x_root_available: bool,
     pub(super) should_quit: bool,
     pub(super) needs_redraw: bool,
     pub(super) message: Option<String>,
     pub(super) sort_order: SortOrder,
     pub(super) show_cached_only: bool,
     pub(super) platform_filter: Option<Platform>,
-    pub(super) list_state: ListState,
-    pub(super) scroll_state: ScrollbarState,
     pub(super) screen: Screen,
     pub(super) settings_form: Option<SettingsForm>,
     pub(super) config_editor: Option<ConfigEditorState>,
@@ -375,6 +373,10 @@ pub struct App {
     /// First visible row of the game list window (managed by the renderer).
     pub(super) list_offset: usize,
     pending_reload: bool,
+    /// Set when a cache-size scan (Ctrl+F) has been requested but not yet
+    /// run, so the "Computing…" message renders for a frame before the
+    /// blocking `WalkDir` pass executes — mirrors `pending_reload`.
+    pending_cache_size_load: bool,
     matcher: Matcher,
 }
 
@@ -383,12 +385,13 @@ impl App {
         let first_run = config.source_path.as_os_str().is_empty();
 
         let dosbox = resolve(&config);
-        let games_root_available = Self::check_games_root(&config);
+        let (dos_root_available, win3x_root_available, win9x_root_available) =
+            Self::check_games_roots(&config);
         let cache_manager = CacheManager::new(&config);
         let cached_set = cache_manager.list_cached_ids()?;
 
         let mut app = Self {
-            games: Vec::new(),
+            index: GameIndex::build_index(Vec::new()),
             filtered: Vec::new(),
             selected: 0,
             search_query: String::new(),
@@ -397,21 +400,22 @@ impl App {
             cache_total_size: 0,
             config,
             dosbox,
-            games_root_available,
+            dos_root_available,
+            win3x_root_available,
+            win9x_root_available,
             should_quit: false,
             needs_redraw: false,
             message: None,
             sort_order: SortOrder::TitleAsc,
             show_cached_only: false,
             platform_filter: None,
-            list_state: ListState::default(),
-            scroll_state: ScrollbarState::default(),
             screen: Screen::Main,
             settings_form: None,
             config_editor: None,
             anim_tick: 0,
             list_offset: 0,
             pending_reload: false,
+            pending_cache_size_load: false,
             matcher: Matcher::new(Config::DEFAULT),
         };
 
@@ -448,6 +452,17 @@ impl App {
                     self.message = Some(format!("Reload failed: {e}"));
                 } else if self.message.as_deref() == Some("Loading game indices\u{2026}") {
                     self.message = Some("Settings saved.".to_string());
+                }
+                needs_render = true;
+                continue;
+            }
+
+            if self.pending_cache_size_load {
+                self.pending_cache_size_load = false;
+                self.load_cache_sizes();
+                self.filter_games();
+                if self.message.as_deref() == Some("Computing cache sizes\u{2026}") {
+                    self.message = None;
                 }
                 needs_render = true;
                 continue;
@@ -493,70 +508,44 @@ impl App {
     }
 
     pub fn select(&mut self, index: usize) {
-        self.selected = index;
-        self.list_state.select(Some(index));
-        self.scroll_state = self.scroll_state.position(index);
+        self.selected = if self.filtered.is_empty() {
+            0
+        } else {
+            index.min(self.filtered.len() - 1)
+        };
     }
 
     pub fn filter_games(&mut self) {
-        if self.search_query.is_empty() {
-            self.filtered = (0..self.games.len()).map(|i| (i, 0)).collect();
-        } else {
-            let pattern = Pattern::parse(
-                &self.search_query,
-                CaseMatching::Smart,
-                Normalization::Smart,
-            );
-
-            let results: Vec<(usize, u32)> = self
-                .games
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, game)| {
-                    if let Some(pf) = self.platform_filter {
-                        if game.platform != pf {
-                            return None;
-                        }
-                    }
-                    let mut buf = Vec::new();
-                    let haystack = Utf32Str::new(&game.title, &mut buf);
-                    pattern
-                        .score(haystack, &mut self.matcher)
-                        .map(|score| (idx, score))
-                })
-                .collect();
-
-            self.filtered = results;
-        }
+        self.filtered = self
+            .index
+            .indexed_search_with(&mut self.matcher, &self.search_query);
 
         if let Some(pf) = self.platform_filter {
-            self.filtered
-                .retain(|(idx, _)| self.games[*idx].platform == pf);
+            let games = self.index.games();
+            self.filtered.retain(|(idx, _)| games[*idx].platform == pf);
         }
 
         if self.show_cached_only {
+            let games = self.index.games();
             self.filtered
-                .retain(|(idx, _)| self.cached_set.contains(&self.games[*idx].id));
+                .retain(|(idx, _)| self.cached_set.contains(&games[*idx].id));
         }
 
         self.apply_sort();
         self.selected = 0;
-
-        self.list_state.select(if self.filtered.is_empty() {
-            None
-        } else {
-            Some(0)
-        });
-        self.scroll_state = self.scroll_state.content_length(self.filtered.len());
-        self.scroll_state = self.scroll_state.position(0);
     }
 
     pub fn toggle_cached_filter(&mut self) {
         self.show_cached_only = !self.show_cached_only;
         if self.show_cached_only {
-            self.load_cache_sizes();
+            // Defer the (potentially expensive) recursive cache-size walk to
+            // the next frame so "Computing…" actually renders first, rather
+            // than blocking the event loop with no visible feedback.
+            self.pending_cache_size_load = true;
+            self.message = Some("Computing cache sizes\u{2026}".to_string());
+        } else {
+            self.filter_games();
         }
-        self.filter_games();
     }
 
     pub fn cycle_platform_filter(&mut self) {
@@ -591,15 +580,10 @@ impl App {
         self.sort_order = self.sort_order.next();
         self.apply_sort();
         self.selected = 0;
-        self.list_state.select(if self.filtered.is_empty() {
-            None
-        } else {
-            Some(0)
-        });
     }
 
     fn apply_sort(&mut self) {
-        let games = &self.games;
+        let games = self.index.games();
         match self.sort_order {
             SortOrder::TitleAsc => {
                 self.filtered.sort_by(|a, b| {
@@ -651,14 +635,37 @@ impl App {
     pub fn selected_game(&self) -> Option<&Game> {
         self.filtered
             .get(self.selected)
-            .and_then(|(idx, _)| self.games.get(*idx))
+            .and_then(|(idx, _)| self.index.games().get(*idx))
     }
 
-    fn check_games_root(config: &EisodosConfig) -> bool {
-        config
-            .resolved_games_root()
-            .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
+    /// True if `root` is configured and points at a directory that actually
+    /// contains something (an empty/missing mount looks identical to
+    /// "unconfigured" from the UI's perspective).
+    fn root_has_contents(root: Option<&std::path::Path>) -> bool {
+        root.map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
             .unwrap_or(false)
+    }
+
+    /// Freshly checks all three collection roots. Used both at startup and
+    /// whenever the underlying mounts may have changed (reload, launch)
+    /// rather than trusting a possibly-stale cached flag.
+    fn check_games_roots(config: &EisodosConfig) -> (bool, bool, bool) {
+        (
+            Self::root_has_contents(config.resolved_games_root()),
+            Self::root_has_contents(config.resolved_win3x_root()),
+            Self::root_has_contents(config.resolved_win9x_root()),
+        )
+    }
+
+    /// Per-platform counterpart to the `games_root_available` flag this
+    /// replaces — DOS/Win3x/Win9x games each depend on their own configured
+    /// source root, not a single shared bool (finding 3.5).
+    pub(super) fn root_available_for(&self, platform: Platform) -> bool {
+        match platform {
+            Platform::Dos => self.dos_root_available,
+            Platform::Win3x => self.win3x_root_available,
+            Platform::Win9x => self.win9x_root_available,
+        }
     }
 
     pub fn launch_selected(&mut self) -> Result<()> {
@@ -697,21 +704,18 @@ impl App {
             );
         }
 
-        // Recheck the correct root for this game's platform
+        // Recheck all three roots fresh (a mount can appear/disappear between
+        // frames) and refresh the cached per-platform flags the UI reads.
+        let (dos_root_available, win3x_root_available, win9x_root_available) =
+            Self::check_games_roots(&self.config);
+        self.dos_root_available = dos_root_available;
+        self.win3x_root_available = win3x_root_available;
+        self.win9x_root_available = win9x_root_available;
         let root_available = match game_platform {
-            Platform::Win3x => self
-                .config
-                .resolved_win3x_root()
-                .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
-                .unwrap_or(false),
-            Platform::Win9x => self
-                .config
-                .resolved_win9x_root()
-                .map(|p| p.is_dir() && p.read_dir().ok().and_then(|mut d| d.next()).is_some())
-                .unwrap_or(false),
-            _ => Self::check_games_root(&self.config),
+            Platform::Win3x => win3x_root_available,
+            Platform::Win9x => win9x_root_available,
+            Platform::Dos => dos_root_available,
         };
-        self.games_root_available = Self::check_games_root(&self.config);
 
         if !root_available && !self.cached_set.contains(&game_id) {
             self.message =
@@ -857,14 +861,15 @@ impl App {
 
         match prepare_result {
             Ok(prepared) => {
-                // Resolve the specific emulator for the variant detected during preparation.
-                let dosbox = match resolve_variant(&self.config, prepared.emulator_variant) {
+                // Resolve the specific emulator for the requirement detected during preparation.
+                let dosbox = match resolve_requirement(&self.config, prepared.emulator_requirement)
+                {
                     Some(db) => db,
                     None => {
-                        eprintln!("No {} installation found", prepared.emulator_variant);
+                        eprintln!("No {} installation found", prepared.emulator_requirement);
                         self.message = Some(format!(
                             "No {} found. Cannot launch game.",
-                            prepared.emulator_variant
+                            prepared.emulator_requirement
                         ));
                         let _ = crossterm::terminal::disable_raw_mode();
                         println!("\nPress Enter to return to the launcher...");
@@ -916,24 +921,37 @@ impl App {
     }
 
     pub fn delete_cached(&mut self) -> Result<()> {
-        let game = match self.selected_game() {
-            Some(g) => g,
+        let (game_id, game_title) = match self.selected_game() {
+            Some(g) => (g.id.clone(), g.title.clone()),
             None => {
                 self.message = Some("No game selected.".to_string());
                 return Ok(());
             }
         };
 
-        if !self.cached_set.contains(&game.id) {
-            self.message = Some(format!("{} is not cached.", game.title));
+        if !self.cached_set.contains(&game_id) {
+            self.message = Some(format!("{} is not cached.", game_title));
             return Ok(());
         }
 
         let cache_manager = CacheManager::new(&self.config);
-        match cache_manager.remove(&game.id) {
-            Ok(_) => {
-                self.message = Some(format!("Deleted cache for: {}", game.title));
-                self.refresh_cache_status()?;
+        match cache_manager.remove(&game_id) {
+            Ok(true) => {
+                self.message = Some(format!("Deleted cache for: {}", game_title));
+                // Update the in-memory cache state directly instead of
+                // re-walking the whole cache dir (refresh_cache_status /
+                // load_cache_sizes) — we already know exactly which entry
+                // just disappeared, so there's nothing left to discover.
+                self.cached_set.remove(&game_id);
+                if let Some(removed_size) = self.cache_sizes.remove(&game_id) {
+                    self.cache_total_size = self.cache_total_size.saturating_sub(removed_size);
+                }
+                if self.show_cached_only {
+                    self.filter_games();
+                }
+            }
+            Ok(false) => {
+                self.message = Some(format!("{} is not cached.", game_title));
             }
             Err(e) => {
                 self.message = Some(format!("Error deleting cache: {}", e));
@@ -1077,7 +1095,7 @@ impl App {
         self.config.save().context("Failed to save config")?;
 
         let needs_reload =
-            source_changed || win3x_changed || win9x_changed || self.games.is_empty();
+            source_changed || win3x_changed || win9x_changed || self.index.games().is_empty();
 
         if needs_reload {
             // Source directories changed — invalidate the cached index so it
@@ -1100,29 +1118,35 @@ impl App {
     }
 
     pub fn reload_games(&mut self) -> Result<()> {
-        let (games, message) = if self.config.source_path.as_os_str().is_empty() {
-            (Vec::new(), Some("source_path not configured.".to_string()))
+        let (index, message) = if self.config.source_path.as_os_str().is_empty() {
+            (
+                GameIndex::build_index(Vec::new()),
+                Some("source_path not configured.".to_string()),
+            )
         } else {
             match self.config.load_index() {
                 Ok(index) => {
-                    let games = index.into_games();
-                    let msg = if games.is_empty() {
+                    let msg = if index.games().is_empty() {
                         Some("No games found. Check your source path configuration.".to_string())
                     } else {
                         None
                     };
-                    (games, msg)
+                    (index, msg)
                 }
                 Err(e) => Self::fallback_to_cache(&self.config.index_path, e),
             }
         };
 
-        self.games = games;
+        self.index = index;
         if let Some(msg) = message {
             self.message = Some(msg);
         }
         self.dosbox = resolve(&self.config);
-        self.games_root_available = Self::check_games_root(&self.config);
+        let (dos_root_available, win3x_root_available, win9x_root_available) =
+            Self::check_games_roots(&self.config);
+        self.dos_root_available = dos_root_available;
+        self.win3x_root_available = win3x_root_available;
+        self.win9x_root_available = win9x_root_available;
         self.refresh_cache_status()?;
         self.filter_games();
         Ok(())
@@ -1131,16 +1155,18 @@ impl App {
     fn fallback_to_cache(
         index_path: &std::path::Path,
         original_error: impl std::fmt::Display,
-    ) -> (Vec<Game>, Option<String>) {
+    ) -> (GameIndex, Option<String>) {
         match GameIndex::load_from_cache(index_path) {
             Some(index) => {
                 let count = index.games().len();
-                let games = index.into_games();
-                if games.is_empty() {
-                    (Vec::new(), Some(format!("{}", original_error)))
+                if count == 0 {
+                    (
+                        GameIndex::build_index(Vec::new()),
+                        Some(format!("{}", original_error)),
+                    )
                 } else {
                     (
-                        games,
+                        index,
                         Some(format!(
                             "Source unavailable (using {} cached games). {}",
                             count, original_error
@@ -1148,27 +1174,22 @@ impl App {
                     )
                 }
             }
-            None => (Vec::new(), Some(format!("{}", original_error))),
+            None => (
+                GameIndex::build_index(Vec::new()),
+                Some(format!("{}", original_error)),
+            ),
         }
     }
 
     fn exit_tui(&self) -> Result<()> {
         crossterm::terminal::disable_raw_mode()?;
-        crossterm::execute!(
-            io::stdout(),
-            crossterm::terminal::LeaveAlternateScreen,
-            crossterm::event::DisableMouseCapture
-        )?;
+        crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
         Ok(())
     }
 
     fn enter_tui(&self) -> Result<()> {
         crossterm::terminal::enable_raw_mode()?;
-        crossterm::execute!(
-            io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture
-        )?;
+        crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
         Ok(())
     }
 
@@ -1203,7 +1224,10 @@ impl App {
                     .context("Failed to read base DOSBox config")?;
                 dosbox_overrides::DosboxIni::parse(&content)
             }
-            Err(_) => dosbox_overrides::DosboxIni::default(),
+            // Runner("No .conf file found") is expected (e.g. 86Box-only Win9x
+            // games); anything else is a real I/O failure and must surface.
+            Err(EisodosError::Runner(_)) => dosbox_overrides::DosboxIni::default(),
+            Err(e) => return Err(e).context("Failed to locate base DOSBox config"),
         };
         let overrides = dosbox_overrides::read_overrides(&cached_dir)
             .context("Failed to read overrides")?
@@ -1270,7 +1294,8 @@ impl App {
             .context("Failed to write overrides")?;
 
         let game = self
-            .games
+            .index
+            .games()
             .iter()
             .find(|g| g.id == editor.game_id)
             .ok_or_else(|| anyhow::anyhow!("Game not found in catalog"))?;
@@ -1340,7 +1365,8 @@ impl App {
             let cached_dir = editor_state.cached_dir.clone();
 
             let game = self
-                .games
+                .index
+                .games()
                 .iter()
                 .find(|g| g.id == game_id)
                 .ok_or_else(|| anyhow::anyhow!("Game not found in catalog"))?;
@@ -1395,7 +1421,6 @@ mod tests {
     use eisodos_core::catalog::Game;
     use eisodos_core::Platform;
     use nucleo_matcher::{Config, Matcher};
-    use ratatui::widgets::{ListState, ScrollbarState};
     use std::collections::{HashMap, HashSet};
 
     fn make_game(id: &str, title: &str) -> Game {
@@ -1419,7 +1444,7 @@ mod tests {
 
     fn make_app(games: Vec<Game>, cached_ids: HashSet<String>, show_cached_only: bool) -> App {
         App {
-            games,
+            index: GameIndex::build_index(games),
             filtered: Vec::new(),
             selected: 0,
             search_query: String::new(),
@@ -1428,21 +1453,22 @@ mod tests {
             cache_total_size: 0,
             config: EisodosConfig::default(),
             dosbox: None,
-            games_root_available: false,
+            dos_root_available: false,
+            win3x_root_available: false,
+            win9x_root_available: false,
             should_quit: false,
             needs_redraw: false,
             message: None,
             sort_order: SortOrder::TitleAsc,
             show_cached_only,
             platform_filter: None,
-            list_state: ListState::default(),
-            scroll_state: ScrollbarState::default(),
             screen: Screen::Main,
             settings_form: None,
             config_editor: None,
             anim_tick: 0,
             list_offset: 0,
             pending_reload: false,
+            pending_cache_size_load: false,
             matcher: Matcher::new(Config::DEFAULT),
         }
     }
@@ -1471,7 +1497,7 @@ mod tests {
         let filtered_ids: Vec<&str> = app
             .filtered
             .iter()
-            .map(|(idx, _)| app.games[*idx].id.as_str())
+            .map(|(idx, _)| app.index.games()[*idx].id.as_str())
             .collect();
 
         assert!(
@@ -1496,7 +1522,7 @@ mod tests {
         let filtered_ids: Vec<&str> = app
             .filtered
             .iter()
-            .map(|(idx, _)| app.games[*idx].id.as_str())
+            .map(|(idx, _)| app.index.games()[*idx].id.as_str())
             .collect();
 
         assert!(
@@ -1521,7 +1547,7 @@ mod tests {
         let filtered_ids: Vec<&str> = app
             .filtered
             .iter()
-            .map(|(idx, _)| app.games[*idx].id.as_str())
+            .map(|(idx, _)| app.index.games()[*idx].id.as_str())
             .collect();
 
         assert!(
@@ -1565,5 +1591,42 @@ mod tests {
     #[test]
     fn test_parse_command_line_rejects_unterminated_quote() {
         assert!(parse_command_line("code \"--wait").is_none());
+    }
+
+    #[test]
+    fn test_root_available_for_maps_each_platform_to_its_own_flag() {
+        let mut app = make_app(Vec::new(), HashSet::new(), false);
+        app.dos_root_available = true;
+        app.win3x_root_available = false;
+        app.win9x_root_available = true;
+
+        assert!(app.root_available_for(Platform::Dos));
+        assert!(!app.root_available_for(Platform::Win3x));
+        assert!(app.root_available_for(Platform::Win9x));
+    }
+
+    #[test]
+    fn test_select_clamps_to_last_index_when_out_of_range() {
+        let games = vec![
+            make_game("id-a", "A"),
+            make_game("id-b", "B"),
+            make_game("id-c", "C"),
+        ];
+        let mut app = make_app(games, HashSet::new(), false);
+        app.filter_games();
+        assert_eq!(app.filtered.len(), 3);
+
+        app.select(100);
+        assert_eq!(app.selected, 2, "should clamp to the last valid index");
+    }
+
+    #[test]
+    fn test_select_clamps_to_zero_when_filtered_is_empty() {
+        let mut app = make_app(Vec::new(), HashSet::new(), false);
+        app.filter_games();
+        assert!(app.filtered.is_empty());
+
+        app.select(5);
+        assert_eq!(app.selected, 0, "should not panic or go out of bounds");
     }
 }
