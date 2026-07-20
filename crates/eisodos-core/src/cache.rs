@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 #[cfg(test)]
 use crate::catalog::game::Platform;
@@ -29,12 +29,16 @@ impl CacheManager {
         self.cache_path(game).exists()
     }
 
+    fn games_dir(&self) -> PathBuf {
+        self.cache_dir.join("games")
+    }
+
     pub fn cache_path(&self, game: &Game) -> PathBuf {
-        self.cache_dir.join("games").join(&game.id)
+        self.games_dir().join(&game.id)
     }
 
     pub fn list_cached(&self) -> Result<Vec<CachedGame>, EisodosError> {
-        let games_dir = self.cache_dir.join("games");
+        let games_dir = self.games_dir();
         if !games_dir.exists() {
             return Ok(Vec::new());
         }
@@ -47,11 +51,16 @@ impl CacheManager {
             let path = entry.path();
 
             if path.is_dir() {
-                let game_id = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| EisodosError::Cache("Invalid game directory name".to_string()))?
-                    .to_string();
+                let game_id = match path.file_name().and_then(|n| n.to_str()) {
+                    Some(name) => name.to_string(),
+                    None => {
+                        tracing::warn!(
+                            "Skipping cached game directory with non-UTF-8 name: {}",
+                            path.display()
+                        );
+                        continue;
+                    }
+                };
 
                 let size_bytes = calculate_dir_size(&path)?;
 
@@ -67,7 +76,7 @@ impl CacheManager {
     }
 
     pub fn list_cached_ids(&self) -> Result<std::collections::HashSet<String>, EisodosError> {
-        let games_dir = self.cache_dir.join("games");
+        let games_dir = self.games_dir();
         if !games_dir.exists() {
             return Ok(std::collections::HashSet::new());
         }
@@ -76,30 +85,42 @@ impl CacheManager {
         for entry in std::fs::read_dir(&games_dir).map_err(EisodosError::Io)? {
             let entry = entry.map_err(EisodosError::Io)?;
             if entry.path().is_dir() {
-                if let Some(name) = entry.file_name().to_str() {
-                    ids.insert(name.to_string());
+                match entry.file_name().to_str() {
+                    Some(name) => {
+                        ids.insert(name.to_string());
+                    }
+                    None => {
+                        tracing::warn!(
+                            "Skipping cached game directory with non-UTF-8 name: {}",
+                            entry.path().display()
+                        );
+                    }
                 }
             }
         }
         Ok(ids)
     }
 
-    pub fn remove(&self, game_id: &str) -> Result<(), EisodosError> {
-        if game_id.contains('/') || game_id.contains('\\') || game_id.contains("..") {
+    /// Removes a cached game's directory. Returns `Ok(true)` if it existed and
+    /// was removed, `Ok(false)` if it was not present.
+    pub fn remove(&self, game_id: &str) -> Result<bool, EisodosError> {
+        if !is_valid_game_id(game_id) {
             return Err(EisodosError::Cache(format!(
                 "Invalid game ID: '{}'",
                 game_id
             )));
         }
-        let path = self.cache_dir.join("games").join(game_id);
+        let path = self.games_dir().join(game_id);
         if path.exists() {
             std::fs::remove_dir_all(&path).map_err(EisodosError::Io)?;
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        Ok(())
     }
 
     pub fn clear(&self) -> Result<(), EisodosError> {
-        let games_dir = self.cache_dir.join("games");
+        let games_dir = self.games_dir();
         if games_dir.exists() {
             std::fs::remove_dir_all(&games_dir).map_err(EisodosError::Io)?;
         }
@@ -107,7 +128,7 @@ impl CacheManager {
     }
 
     pub fn total_size(&self) -> Result<u64, EisodosError> {
-        let games_dir = self.cache_dir.join("games");
+        let games_dir = self.games_dir();
         if !games_dir.exists() {
             return Ok(0);
         }
@@ -136,6 +157,17 @@ impl CacheManager {
         }
         Ok(total)
     }
+}
+
+/// Validates that a game ID is a single normal path component, rejecting
+/// empty strings, `.`, `..`, separators, and absolute paths — anything that
+/// could make `games_dir.join(id)` escape the games directory.
+fn is_valid_game_id(game_id: &str) -> bool {
+    if game_id.contains('\\') {
+        return false; // separator on Windows; never legitimate in an ID
+    }
+    let mut components = Path::new(game_id).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 fn calculate_dir_size(path: &std::path::Path) -> Result<u64, EisodosError> {
@@ -170,6 +202,7 @@ mod tests {
             win3x_source_path: None,
             win9x_source_path: None,
             eighty_six_box_path: None,
+            extra: toml::Table::new(),
         }
     }
 
@@ -271,7 +304,7 @@ mod tests {
         std::fs::create_dir_all(&cache_path).unwrap();
         assert!(cache_path.exists());
 
-        manager.remove("test-game").unwrap();
+        assert!(manager.remove("test-game").unwrap());
         assert!(!cache_path.exists());
     }
 
@@ -281,7 +314,7 @@ mod tests {
         let config = create_test_config(&temp_dir);
         let manager = CacheManager::new(&config);
 
-        manager.remove("nonexistent").unwrap();
+        assert!(!manager.remove("nonexistent").unwrap());
     }
 
     #[test]
@@ -340,6 +373,32 @@ mod tests {
         assert!(manager.remove("../escape").is_err());
         assert!(manager.remove("game/../../escape").is_err());
         assert!(manager.remove("game\\..\\escape").is_err());
+        assert!(manager.remove("").is_err());
+        assert!(manager.remove(".").is_err());
+        assert!(manager.remove("..").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_list_cached_skips_non_utf8_dir_name() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let games_dir = config.cache_dir.join("games");
+        std::fs::create_dir_all(&games_dir).unwrap();
+
+        let bad_name = std::ffi::OsStr::from_bytes(b"bad\xFFname");
+        std::fs::create_dir(games_dir.join(bad_name)).unwrap();
+
+        let game = create_test_game("good-game", "Good Game");
+        std::fs::create_dir_all(manager.cache_path(&game)).unwrap();
+
+        let cached = manager.list_cached().unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].game_id, "good-game");
     }
 
     #[test]
