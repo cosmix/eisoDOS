@@ -14,6 +14,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         ("dosbox-x", DosboxVariant::DosboxX),
         ("dosbox-staging", DosboxVariant::Staging),
         ("dosbox", DosboxVariant::Classic),
+        ("86box", DosboxVariant::EightySixBox),
     ];
 
     let installed_snaps = get_installed_snaps();

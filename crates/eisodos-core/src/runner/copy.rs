@@ -8,20 +8,24 @@ use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::{EisodosConfig, EisodosError};
 
-const WIN31_BASE_DIR: &str = "win31-base";
-const WIN9X_BASE_DIR: &str = "win9x-base";
+pub(crate) const WIN31_BASE_DIR: &str = "win31-base";
+pub(crate) const WIN9X_BASE_DIR: &str = "win9x-base";
 
-/// The parent VHD directory path relative to the base/game directory.
-/// Win9x games use DOSBox-X with VHD parent images stored here.
+/// The DOSBox-X parent VHD directory path relative to the base/game directory.
+/// Win9x games using DOSBox-X have parent VHD images stored here.
 const WIN9X_VHD_PARENT_SUBPATH: &str = "emulators/dosbox/x98/parent";
 
 /// The runtime VHD directory path (child VHD created by vhdmake at launch).
 const WIN9X_VHD_RUNTIME_SUBPATH: &str = "emulators/dosbox/x98";
 
+/// The 86Box parent VHD directory path relative to the base/game directory.
+/// Win9x games using 86Box have parent VHDs stored here.
+const EIGHTY_SIX_BOX_PARENT_SUBPATH: &str = "emulators/86Box98/parent";
+
 pub fn copy_game(
     game: &Game,
     config: &EisodosConfig,
-    on_progress: Option<&dyn Fn(usize, usize)>,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
 ) -> Result<PathBuf, EisodosError> {
     let collection_source = game.platform.collection_source();
 
@@ -82,9 +86,9 @@ pub fn copy_game(
                 });
 
             if has_zip {
-                extract_zips(&source, &dest)
+                extract_zips(&source, &dest, on_progress)
             } else {
-                copy_dir_recursive(&source, &dest)
+                copy_dir_recursive(&source, &dest, on_progress)
             }
         } else {
             tracing::info!(
@@ -96,6 +100,7 @@ pub fn copy_game(
                 &root_folder_normalized,
                 &dest,
                 collection_source.metadata_zip_name,
+                on_progress,
             )
         };
 
@@ -153,6 +158,7 @@ fn extract_game_metadata(
     root_folder: &str,
     dest: &Path,
     metadata_zip_name: &str,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
 ) -> Result<(), EisodosError> {
     let metadata_zip = games_root.join(metadata_zip_name);
     if !metadata_zip.exists() {
@@ -170,9 +176,25 @@ fn extract_game_metadata(
     // LaunchBox XML may use different case than zip entries (e.g. eXoWin3X vs eXoWin3x).
     // Use case-insensitive matching since these are Windows-origin paths.
     let prefix_lower = prefix.to_ascii_lowercase();
+
+    // Pre-compute total bytes for matching entries to enable determinate progress.
+    let total_entries = archive.len();
+    let mut total_bytes: u64 = 0;
+    for i in 0..total_entries {
+        if let Ok(entry) = archive.by_index(i) {
+            if entry.name().to_ascii_lowercase().starts_with(&prefix_lower) {
+                total_bytes += entry.size();
+            }
+        }
+    }
+    let mut bytes_extracted: u64 = 0;
     let mut extracted_count = 0;
 
-    for i in 0..archive.len() {
+    for i in 0..total_entries {
+        if let Some(cb) = on_progress {
+            cb(i + 1, total_entries, bytes_extracted, total_bytes);
+        }
+
         let mut entry = archive
             .by_index(i)
             .map_err(|e| EisodosError::Runner(format!("Failed to access zip entry: {}", e)))?;
@@ -182,6 +204,7 @@ fn extract_game_metadata(
             continue;
         }
 
+        let entry_size = entry.size();
         let relative = &entry_name[prefix.len()..];
         if relative.is_empty() || entry.is_dir() {
             if !relative.is_empty() {
@@ -222,6 +245,7 @@ fn extract_game_metadata(
 
         let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
         io::copy(&mut entry, &mut outfile).map_err(EisodosError::Io)?;
+        bytes_extracted += entry_size;
         extracted_count += 1;
     }
 
@@ -233,7 +257,7 @@ fn extract_game_data_zip(
     games_root: &Path,
     bat_stem: Option<&str>,
     dest: &Path,
-    on_progress: Option<&dyn Fn(usize, usize)>,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
     game_data_prefix: &str,
     data_extraction_subdir: &str,
 ) -> Result<(), EisodosError> {
@@ -330,7 +354,7 @@ fn resolve_zip_path(
 fn extract_zips_single(
     zip_path: &Path,
     dest: &Path,
-    on_progress: Option<&dyn Fn(usize, usize)>,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
 ) -> Result<(), EisodosError> {
     let file = fs::File::open(zip_path).map_err(EisodosError::Io)?;
     let mut archive = ZipArchive::new(file)
@@ -339,9 +363,18 @@ fn extract_zips_single(
     const MAX_ZIP_SIZE: u64 = 2 * 1024 * 1024 * 1024; // 2GB
     let total = archive.len();
 
+    // Pre-compute total uncompressed bytes for accurate progress/ETA.
+    let mut total_bytes: u64 = 0;
+    for i in 0..total {
+        if let Ok(entry) = archive.by_index(i) {
+            total_bytes += entry.size();
+        }
+    }
+    let mut bytes_extracted: u64 = 0;
+
     for i in 0..total {
         if let Some(cb) = on_progress {
-            cb(i + 1, total);
+            cb(i + 1, total, bytes_extracted, total_bytes);
         }
         let mut file = archive.by_index(i).map_err(|e| {
             EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
@@ -356,9 +389,14 @@ fn extract_zips_single(
             )));
         }
 
+        let entry_size = file.size();
+
         let outpath = match file.enclosed_name() {
             Some(path) => dest.join(path),
-            None => continue,
+            None => {
+                bytes_extracted += entry_size;
+                continue;
+            }
         };
 
         if file.is_dir() {
@@ -370,6 +408,7 @@ fn extract_zips_single(
             let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
             io::copy(&mut file, &mut outfile).map_err(EisodosError::Io)?;
         }
+        bytes_extracted += entry_size;
 
         #[cfg(unix)]
         {
@@ -386,7 +425,11 @@ fn extract_zips_single(
     Ok(())
 }
 
-fn extract_zips(source: &Path, dest: &Path) -> Result<(), EisodosError> {
+fn extract_zips(
+    source: &Path,
+    dest: &Path,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
+) -> Result<(), EisodosError> {
     for entry in WalkDir::new(source)
         .follow_links(false)
         .max_depth(1)
@@ -401,18 +444,37 @@ fn extract_zips(source: &Path, dest: &Path) -> Result<(), EisodosError> {
             .unwrap_or(false)
         {
             tracing::debug!("Extracting zip: {:?}", path);
-            extract_zips_single(path, dest, None)?;
+            extract_zips_single(path, dest, on_progress)?;
         }
     }
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), EisodosError> {
-    for entry in WalkDir::new(src)
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
+) -> Result<(), EisodosError> {
+    // Collect all entries first so we know the total count and byte size upfront.
+    let entries: Vec<_> = WalkDir::new(src)
         .follow_links(false)
         .into_iter()
         .filter_map(Result::ok)
-    {
+        .collect();
+
+    let total = entries.len();
+    let total_bytes: u64 = entries
+        .iter()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    let mut bytes_copied: u64 = 0;
+
+    for (i, entry) in entries.iter().enumerate() {
+        if let Some(cb) = on_progress {
+            cb(i + 1, total, bytes_copied, total_bytes);
+        }
         let path = entry.path();
         let relative = path
             .strip_prefix(src)
@@ -425,7 +487,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), EisodosError> {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(EisodosError::Io)?;
             }
+            let file_size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             fs::copy(path, &target).map_err(EisodosError::Io)?;
+            bytes_copied += file_size;
         }
     }
     Ok(())
@@ -496,7 +560,7 @@ pub fn ensure_win31_base(cache_dir: &Path, games_root: &Path) -> Result<PathBuf,
     fs::create_dir_all(&base_dir).map_err(EisodosError::Io)?;
 
     // Copy WINDOWS/
-    copy_dir_recursive(&extracted_windows, &windows_dir)?;
+    copy_dir_recursive(&extracted_windows, &windows_dir, None)?;
 
     // Copy CONFIG.SYS and AUTOEXEC.BAT if they exist
     for filename in &["CONFIG.SYS", "AUTOEXEC.BAT"] {
@@ -602,58 +666,63 @@ pub fn apply_win31_hardlinks(game_dir: &Path, base_dir: &Path) -> Result<usize, 
 
 /// Ensures the Win9x VHD parent images are available in the cache directory.
 ///
-/// Win9x games use DOSBox-X with VHD disk images. The "parent" VHDs are shared
+/// Win9x games use DOSBox-X or 86Box with VHD disk images. The "parent" VHDs are shared
 /// base images that individual game VHDs are differenced against. This function
 /// locates and caches those parent VHDs from the collection source.
 ///
 /// The function checks three locations in order:
-/// 1. Already cached at `{cache_dir}/win9x-base/emulators/dosbox/x98/parent/`
-/// 2. Pre-extracted at `{games_root}/eXo/emulators/dosbox/x98/parent/`
+/// 1. Already cached at both `{cache_dir}/win9x-base/emulators/dosbox/x98/parent/`
+///    and `{cache_dir}/win9x-base/emulators/86Box98/parent/`
+/// 2. Pre-extracted at `{games_root}/eXo/emulators/dosbox/x98/parent/` and/or
+///    `{games_root}/eXo/emulators/86Box98/parent/`
 /// 3. Nested inside `{games_root}/eXo/util/utilWin9x.zip` → `EXTWin9x.zip`
 ///
 /// Returns the path to `{cache_dir}/win9x-base/` on success.
-pub fn ensure_win9x_parents(cache_dir: &Path, games_root: &Path) -> Result<PathBuf, EisodosError> {
+pub fn ensure_win9x_parents(
+    cache_dir: &Path,
+    games_root: &Path,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
+) -> Result<PathBuf, EisodosError> {
     let base_dir = cache_dir.join(WIN9X_BASE_DIR);
-    let cached_parent_dir = base_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+    let cached_dosbox_dir = base_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+    let cached_86box_dir = base_dir.join(EIGHTY_SIX_BOX_PARENT_SUBPATH);
 
-    // 1. Already cached: check if parent dir exists and is non-empty
-    if cached_parent_dir.exists() {
-        if let Ok(mut entries) = fs::read_dir(&cached_parent_dir) {
-            if entries.next().is_some() {
-                tracing::debug!(
-                    "Win9x parent VHDs already cached at {:?}",
-                    cached_parent_dir
-                );
-                return Ok(base_dir);
-            }
-        }
+    // 1. Already cached: check if BOTH parent dirs exist and are non-empty
+    let dosbox_cached = dir_has_vhd(&cached_dosbox_dir);
+    let eighty_six_box_cached = dir_has_vhd(&cached_86box_dir);
+
+    if dosbox_cached && eighty_six_box_cached {
+        tracing::debug!("Win9x parent VHDs already cached at {:?}", base_dir);
+        return Ok(base_dir);
     }
 
     // 2. Pre-extracted at source: check if VHDs exist directly in games_root
-    let source_parent_dir = games_root.join("eXo").join(WIN9X_VHD_PARENT_SUBPATH);
-    if source_parent_dir.exists() {
-        let has_vhd = WalkDir::new(&source_parent_dir)
-            .follow_links(false)
-            .max_depth(1)
-            .into_iter()
-            .filter_map(Result::ok)
-            .any(|e| {
-                e.path()
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.eq_ignore_ascii_case("vhd"))
-                    .unwrap_or(false)
-            });
+    let source_dosbox_dir = games_root.join("eXo").join(WIN9X_VHD_PARENT_SUBPATH);
+    let source_86box_dir = games_root.join("eXo").join(EIGHTY_SIX_BOX_PARENT_SUBPATH);
 
-        if has_vhd {
+    let dosbox_source_has_vhd = dir_has_vhd(&source_dosbox_dir);
+    let eighty_six_box_source_has_vhd = dir_has_vhd(&source_86box_dir);
+
+    if dosbox_source_has_vhd || eighty_six_box_source_has_vhd {
+        if dosbox_source_has_vhd {
             tracing::info!(
-                "Copying Win9x parent VHDs from pre-extracted source: {}",
-                source_parent_dir.display()
+                "Copying DOSBox-X parent VHDs from pre-extracted source: {}",
+                source_dosbox_dir.display()
             );
-            fs::create_dir_all(&cached_parent_dir).map_err(EisodosError::Io)?;
-            copy_dir_recursive(&source_parent_dir, &cached_parent_dir)?;
-            return Ok(base_dir);
+            fs::create_dir_all(&cached_dosbox_dir).map_err(EisodosError::Io)?;
+            copy_dir_recursive(&source_dosbox_dir, &cached_dosbox_dir, on_progress)?;
         }
+
+        if eighty_six_box_source_has_vhd {
+            tracing::info!(
+                "Copying 86Box parent VHDs from pre-extracted source: {}",
+                source_86box_dir.display()
+            );
+            fs::create_dir_all(&cached_86box_dir).map_err(EisodosError::Io)?;
+            copy_dir_recursive(&source_86box_dir, &cached_86box_dir, on_progress)?;
+        }
+
+        return Ok(base_dir);
     }
 
     // 3. Nested zips: extract from utilWin9x.zip → EXTWin9x.zip
@@ -661,8 +730,9 @@ pub fn ensure_win9x_parents(cache_dir: &Path, games_root: &Path) -> Result<PathB
     if !util_zip_path.exists() {
         return Err(EisodosError::Runner(format!(
             "Win9x parent VHD source not found. \
-             Expected pre-extracted VHDs at {} or utility zip at {}",
-            source_parent_dir.display(),
+             Expected pre-extracted VHDs at {} or {} or utility zip at {}",
+            source_dosbox_dir.display(),
+            source_86box_dir.display(),
             util_zip_path.display()
         )));
     }
@@ -680,11 +750,30 @@ pub fn ensure_win9x_parents(cache_dir: &Path, games_root: &Path) -> Result<PathB
     let inner_zip_path = temp_dir.path().join("EXTWin9x.zip");
     fs::write(&inner_zip_path, &inner_zip_data).map_err(EisodosError::Io)?;
 
-    // Extract only the emulators/dosbox/x98/parent/ files from the inner zip
-    extract_vhd_parents_from_zip(&inner_zip_path, &base_dir)?;
+    // Extract VHD parent files for both DOSBox-X and 86Box from the inner zip
+    extract_vhd_parents_from_zip(&inner_zip_path, &base_dir, on_progress)?;
 
     tracing::info!("Win9x parent VHDs cached at: {}", base_dir.display());
     Ok(base_dir)
+}
+
+/// Returns true if `dir` exists and contains at least one `.vhd` file (max depth 1).
+fn dir_has_vhd(dir: &Path) -> bool {
+    if !dir.exists() {
+        return false;
+    }
+    WalkDir::new(dir)
+        .follow_links(false)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(Result::ok)
+        .any(|e| {
+            e.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("vhd"))
+                .unwrap_or(false)
+        })
 }
 
 /// Finds and reads the contents of an inner zip file (matched case-insensitively by name suffix)
@@ -719,51 +808,86 @@ fn extract_inner_zip(outer_zip_path: &Path, inner_zip_name: &str) -> Result<Vec<
     )))
 }
 
-/// Extracts VHD files from `emulators/dosbox/x98/parent/` within a zip archive
-/// into `{base_dir}/emulators/dosbox/x98/parent/`.
-fn extract_vhd_parents_from_zip(zip_path: &Path, base_dir: &Path) -> Result<(), EisodosError> {
-    let prefix = WIN9X_VHD_PARENT_SUBPATH;
-    let dest_parent_dir = base_dir.join(prefix);
-    fs::create_dir_all(&dest_parent_dir).map_err(EisodosError::Io)?;
+/// Extracts VHD files from both DOSBox-X and 86Box parent VHD paths within a zip archive
+/// into `{base_dir}/emulators/dosbox/x98/parent/` and `{base_dir}/emulators/86Box98/parent/`.
+/// Returns true if `entry_name_lower` (already lowercased) starts with any of the
+/// (lowercased) `prefixes`.
+fn entry_matches_prefixes(entry_name_lower: &str, prefixes: &[&str]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| entry_name_lower.starts_with(&prefix.to_ascii_lowercase()))
+}
+
+/// Sums the uncompressed size of every non-directory entry whose name matches one
+/// of `prefixes`, used to pre-compute progress totals.
+fn sum_matching_entry_bytes(archive: &mut ZipArchive<fs::File>, prefixes: &[&str]) -> u64 {
+    let mut total_bytes: u64 = 0;
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            let entry_lower = entry.name().to_ascii_lowercase();
+            if !entry.is_dir() && entry_matches_prefixes(&entry_lower, prefixes) {
+                total_bytes += entry.size();
+            }
+        }
+    }
+    total_bytes
+}
+
+/// Writes `reader` to `outpath`, creating parent directories as needed.
+fn write_entry_to_path(reader: &mut impl io::Read, outpath: &Path) -> Result<(), EisodosError> {
+    if let Some(parent) = outpath.parent() {
+        fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+    }
+    let mut outfile = fs::File::create(outpath).map_err(EisodosError::Io)?;
+    io::copy(reader, &mut outfile).map_err(EisodosError::Io)?;
+    Ok(())
+}
+
+fn extract_vhd_parents_from_zip(
+    zip_path: &Path,
+    base_dir: &Path,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
+) -> Result<(), EisodosError> {
+    let prefixes = [WIN9X_VHD_PARENT_SUBPATH, EIGHTY_SIX_BOX_PARENT_SUBPATH];
+
+    // Create destination dirs for both parent paths up front
+    for prefix in &prefixes {
+        fs::create_dir_all(base_dir.join(prefix)).map_err(EisodosError::Io)?;
+    }
 
     let file = fs::File::open(zip_path).map_err(EisodosError::Io)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| EisodosError::Runner(format!("Failed to open inner zip: {}", e)))?;
+
+    let total = archive.len();
+    let total_bytes = sum_matching_entry_bytes(&mut archive, &prefixes);
+    let mut bytes_extracted: u64 = 0;
+    let mut files_extracted: usize = 0;
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| {
             EisodosError::Runner(format!("Failed to access inner zip entry {}: {}", i, e))
         })?;
 
-        let entry_name = entry.name().to_string();
-
-        // Only extract files under the VHD parent path (case-insensitive)
-        if !entry_name
-            .to_ascii_lowercase()
-            .starts_with(&prefix.to_ascii_lowercase())
-        {
+        // Only extract files under one of the VHD parent paths (case-insensitive)
+        let entry_lower = entry.name().to_ascii_lowercase();
+        if entry.is_dir() || !entry_matches_prefixes(&entry_lower, &prefixes) {
             continue;
         }
 
-        if entry.is_dir() {
-            continue;
+        let entry_size = entry.size();
+        files_extracted += 1;
+
+        if let Some(cb) = on_progress {
+            cb(files_extracted, total, bytes_extracted, total_bytes);
         }
 
         // Use enclosed_name for zip-slip protection
-        let enclosed = match entry.enclosed_name() {
-            Some(p) => p,
-            None => continue,
-        };
-
-        // Build destination: base_dir / enclosed_name
-        let outpath = base_dir.join(&enclosed);
-
-        if let Some(parent) = outpath.parent() {
-            fs::create_dir_all(parent).map_err(EisodosError::Io)?;
+        if let Some(enclosed) = entry.enclosed_name() {
+            let outpath = base_dir.join(&enclosed);
+            write_entry_to_path(&mut entry, &outpath)?;
         }
-
-        let mut outfile = fs::File::create(&outpath).map_err(EisodosError::Io)?;
-        io::copy(&mut entry, &mut outfile).map_err(EisodosError::Io)?;
+        bytes_extracted += entry_size;
     }
 
     Ok(())
@@ -778,14 +902,35 @@ fn extract_vhd_parents_from_zip(zip_path: &Path, base_dir: &Path) -> Result<(), 
 /// On hardlink failure (e.g. cross-device), falls back to copying silently.
 /// Returns the number of files successfully linked.
 pub fn apply_win9x_parent_links(cached_dir: &Path, base_dir: &Path) -> Result<usize, EisodosError> {
-    let game_parent_dir = cached_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+    // Create the runtime directory (for child VHD created by vhdmake at launch)
     let game_runtime_dir = cached_dir.join(WIN9X_VHD_RUNTIME_SUBPATH);
-    let base_parent_dir = base_dir.join(WIN9X_VHD_PARENT_SUBPATH);
+    fs::create_dir_all(&game_runtime_dir).map_err(EisodosError::Io)?;
+
+    apply_parent_links_inner(
+        cached_dir,
+        base_dir,
+        WIN9X_VHD_PARENT_SUBPATH,
+        "VHD parent file",
+    )
+}
+
+/// Hardlinks (or copies) parent VHD files under `parent_subpath` from the shared
+/// `base_dir` into the game-specific `cached_dir/parent_subpath` directory.
+///
+/// `label` names the file kind for the copy-failure warning. On hardlink failure
+/// (e.g. cross-device), falls back to copying silently. Existing destinations are
+/// counted and skipped (idempotent). Returns the number of files linked or copied.
+fn apply_parent_links_inner(
+    cached_dir: &Path,
+    base_dir: &Path,
+    parent_subpath: &str,
+    label: &str,
+) -> Result<usize, EisodosError> {
+    let game_parent_dir = cached_dir.join(parent_subpath);
+    let base_parent_dir = base_dir.join(parent_subpath);
 
     // Create the parent directory (for hardlinked VHD parent images)
     fs::create_dir_all(&game_parent_dir).map_err(EisodosError::Io)?;
-    // Create the runtime directory (for child VHD created by vhdmake at launch)
-    fs::create_dir_all(&game_runtime_dir).map_err(EisodosError::Io)?;
 
     if !base_parent_dir.exists() {
         return Ok(0);
@@ -827,7 +972,7 @@ pub fn apply_win9x_parent_links(cached_dir: &Path, base_dir: &Path) -> Result<us
                 match fs::copy(entry.path(), &dest_file) {
                     Ok(_) => count += 1,
                     Err(copy_err) => {
-                        tracing::warn!("Failed to copy VHD parent file: {}", copy_err);
+                        tracing::warn!("Failed to copy {}: {}", label, copy_err);
                     }
                 }
             }
@@ -835,6 +980,24 @@ pub fn apply_win9x_parent_links(cached_dir: &Path, base_dir: &Path) -> Result<us
     }
 
     Ok(count)
+}
+
+/// Hardlink (or copy) 86Box parent VHD files from the shared `base_dir` into
+/// the game-specific `emulators/86Box98/parent/` directory, saving disk space.
+///
+/// 86Box parent VHDs (e.g. `W98-P.vhd`) are large shared files used by all
+/// Win9x games that run under 86Box. This function links them into each game's
+/// cached directory so the VHD module can locate them via the standard subpath.
+///
+/// On hardlink failure (e.g. cross-device), falls back to copying silently.
+/// Returns the number of files successfully linked.
+pub fn apply_86box_parent_links(cached_dir: &Path, base_dir: &Path) -> Result<usize, EisodosError> {
+    apply_parent_links_inner(
+        cached_dir,
+        base_dir,
+        EIGHTY_SIX_BOX_PARENT_SUBPATH,
+        "86Box parent VHD file",
+    )
 }
 
 #[cfg(test)]
@@ -855,7 +1018,7 @@ mod tests {
         fs::create_dir(src.join("subdir")).unwrap();
         fs::write(src.join("subdir/file2.txt"), "content2").unwrap();
 
-        copy_dir_recursive(src, &dst).unwrap();
+        copy_dir_recursive(src, &dst, None).unwrap();
 
         assert!(dst.join("file1.txt").exists());
         assert!(dst.join("subdir/file2.txt").exists());
@@ -944,6 +1107,7 @@ mod tests {
             "testfolder",
             &dest,
             "Content/!DOSmetadata.zip",
+            None,
         );
         assert!(result.is_ok());
         assert!(dest.join("valid.txt").exists());
@@ -982,6 +1146,7 @@ mod tests {
             "eXo/eXoWin3X/!win3x/TestGame",
             &dest,
             "Content/!Win3Xmetadata.zip",
+            None,
         );
         assert!(result.is_ok());
         assert!(
@@ -1237,7 +1402,7 @@ mod tests {
         fs::create_dir_all(&games_root).unwrap();
         // Neither pre-extracted VHDs nor utility zip exist
 
-        let result = ensure_win9x_parents(&cache_dir, &games_root);
+        let result = ensure_win9x_parents(&cache_dir, &games_root, None);
         assert!(result.is_err());
         let err_str = result.unwrap_err().to_string();
         assert!(
@@ -1259,7 +1424,7 @@ mod tests {
         fs::write(source_parent_dir.join("WIN95.VHD"), "vhd-data").unwrap();
         fs::write(source_parent_dir.join("WIN98.VHD"), "vhd-data-2").unwrap();
 
-        let result = ensure_win9x_parents(&cache_dir, &games_root);
+        let result = ensure_win9x_parents(&cache_dir, &games_root, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
 
         let base_dir = result.unwrap();
@@ -1277,15 +1442,19 @@ mod tests {
         let cache_dir = temp.path().join("cache");
         let games_root = temp.path().join("games");
 
-        // Pre-populate the cache (simulates already cached state)
-        let cached_parent = cache_dir.join("win9x-base/emulators/dosbox/x98/parent");
-        fs::create_dir_all(&cached_parent).unwrap();
-        fs::write(cached_parent.join("WIN95.VHD"), "cached-vhd").unwrap();
+        // Pre-populate BOTH cache dirs (both must be non-empty for the "cached" early return)
+        let cached_dosbox = cache_dir.join("win9x-base/emulators/dosbox/x98/parent");
+        fs::create_dir_all(&cached_dosbox).unwrap();
+        fs::write(cached_dosbox.join("WIN95.VHD"), "cached-vhd").unwrap();
+
+        let cached_86box = cache_dir.join("win9x-base/emulators/86Box98/parent");
+        fs::create_dir_all(&cached_86box).unwrap();
+        fs::write(cached_86box.join("W98-P.VHD"), "cached-vhd-86box").unwrap();
 
         // games_root doesn't need to exist for cached scenario
         fs::create_dir_all(&games_root).unwrap();
 
-        let result = ensure_win9x_parents(&cache_dir, &games_root);
+        let result = ensure_win9x_parents(&cache_dir, &games_root, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
         assert_eq!(result.unwrap(), cache_dir.join("win9x-base"));
     }
@@ -1475,5 +1644,99 @@ mod tests {
             "unexpected error: {}",
             err_str
         );
+    }
+
+    #[test]
+    fn test_apply_86box_parent_links_creates_hardlinks() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+
+        // Create base 86Box parent VHD files
+        let base_parent = base_dir.join("emulators/86Box98/parent");
+        fs::create_dir_all(&base_parent).unwrap();
+        fs::write(base_parent.join("W98-P.vhd"), "86box-parent-content").unwrap();
+
+        let count = apply_86box_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count, 1);
+
+        // Verify VHD file is accessible from the game dir
+        let game_parent = cached_dir.join("emulators/86Box98/parent");
+        assert!(game_parent.join("W98-P.vhd").exists());
+
+        let content = fs::read_to_string(game_parent.join("W98-P.vhd")).unwrap();
+        assert_eq!(content, "86box-parent-content");
+    }
+
+    #[test]
+    fn test_apply_86box_parent_links_creates_directory() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+
+        // base_dir has no 86Box parent files — directory should still be created
+        let base_parent = base_dir.join("emulators/86Box98/parent");
+        fs::create_dir_all(&base_parent).unwrap();
+
+        let count = apply_86box_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count, 0);
+
+        assert!(cached_dir.join("emulators/86Box98/parent").exists());
+    }
+
+    #[test]
+    fn test_apply_86box_parent_links_no_source() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+        // base_dir doesn't have the 86Box parent directory at all
+
+        let count = apply_86box_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count, 0);
+
+        // The game parent directory should still be created
+        assert!(cached_dir.join("emulators/86Box98/parent").exists());
+    }
+
+    #[test]
+    fn test_apply_86box_parent_links_idempotent() {
+        let temp = TempDir::new().unwrap();
+        let cached_dir = temp.path().join("game");
+        let base_dir = temp.path().join("win9x-base");
+
+        let base_parent = base_dir.join("emulators/86Box98/parent");
+        fs::create_dir_all(&base_parent).unwrap();
+        fs::write(base_parent.join("W98-P.vhd"), "86box-parent-data").unwrap();
+
+        // First call
+        let count1 = apply_86box_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count1, 1);
+
+        // Second call should not fail (idempotent)
+        let count2 = apply_86box_parent_links(&cached_dir, &base_dir).unwrap();
+        assert_eq!(count2, 1);
+    }
+
+    #[test]
+    fn test_ensure_win9x_parents_pre_extracted_86box_only() {
+        // Verifies that having only 86Box VHDs at source is enough to proceed
+        // (DOSBox-X VHDs are not required to be present)
+        let temp = TempDir::new().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let games_root = temp.path().join("games");
+
+        let source_86box_dir = games_root.join("eXo").join("emulators/86Box98/parent");
+        fs::create_dir_all(&source_86box_dir).unwrap();
+        fs::write(source_86box_dir.join("W98-P.VHD"), "86box-vhd").unwrap();
+
+        let result = ensure_win9x_parents(&cache_dir, &games_root, None);
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
+
+        let base_dir = result.unwrap();
+        assert_eq!(base_dir, cache_dir.join("win9x-base"));
+
+        // Verify 86Box VHDs were copied to cache
+        let cached_86box = cache_dir.join("win9x-base/emulators/86Box98/parent");
+        assert!(cached_86box.join("W98-P.VHD").exists());
     }
 }

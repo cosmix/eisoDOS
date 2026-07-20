@@ -3,6 +3,7 @@ pub mod dosbox_conf;
 pub mod dosbox_overrides;
 pub mod eighty_six_box_conf;
 pub mod launch;
+pub mod vhd;
 
 pub use copy::copy_game;
 pub use dosbox_conf::{adapt_conf, find_conf_file};
@@ -15,7 +16,7 @@ use crate::cache::CacheManager;
 use crate::catalog::game::Platform;
 use crate::catalog::Game;
 use crate::catalog::GameIndex;
-use crate::resolver::ResolvedDosbox;
+use crate::resolver::{DosboxVariant, ResolvedDosbox};
 use crate::{EisodosConfig, EisodosError};
 
 /// Result of preparing a game for launch.
@@ -26,6 +27,10 @@ pub struct PreparedGame {
     pub cached_dir: PathBuf,
     /// Whether game files were freshly copied/extracted (vs already cached).
     pub was_downloaded: bool,
+    /// The specific emulator variant detected for this game.
+    /// For Win9x games, determined by config file type (.cfg = 86Box, .conf = DOSBox-X).
+    /// For DOS/Win3x games, determined by the resolver.
+    pub emulator_variant: DosboxVariant,
 }
 
 fn validate_games_root(path: &Path) -> Result<(), EisodosError> {
@@ -64,12 +69,12 @@ fn resolved_root_for_platform<'a>(game: &Game, config: &'a EisodosConfig) -> Opt
 /// Prepare a game for launch: validate paths, copy/extract game files, adapt DOSBox config.
 ///
 /// The `on_progress` callback, if provided, is called for each file extracted from the
-/// game data zip as `(current_entry, total_entries)`. Use this to display extraction
-/// progress to the user.
+/// game data zip as `(current_file, total_files, bytes_extracted, total_bytes)`.
+/// Use this to display extraction progress to the user.
 pub fn prepare_game(
     game: &Game,
     config: &EisodosConfig,
-    on_progress: Option<&dyn Fn(usize, usize)>,
+    on_progress: Option<&dyn Fn(usize, usize, u64, u64)>,
 ) -> Result<PreparedGame, EisodosError> {
     let cache_manager = CacheManager::new(config);
     let was_cached = cache_manager.is_cached(game);
@@ -107,7 +112,7 @@ pub fn prepare_game(
     // This is best-effort — failures are warned but do not abort the launch.
     let win9x_base = if game.platform == Platform::Win9x {
         if let Some(games_root) = games_root_for_platform {
-            match copy::ensure_win9x_parents(&config.cache_dir, games_root) {
+            match copy::ensure_win9x_parents(&config.cache_dir, games_root, on_progress) {
                 Ok(base) => Some(base),
                 Err(e) => {
                     tracing::warn!("Could not create Win9x parent VHDs: {}", e);
@@ -141,7 +146,7 @@ pub fn prepare_game(
         }
     }
 
-    // Apply hardlinks for Win9x parent VHDs to save disk space.
+    // Apply hardlinks for Win9x parent VHDs (DOSBox-X path) to save disk space.
     if let Some(ref base_dir) = win9x_base {
         match copy::apply_win9x_parent_links(&cached_dir, base_dir) {
             Ok(count) if count > 0 => {
@@ -156,13 +161,63 @@ pub fn prepare_game(
                 tracing::warn!("Failed to apply Win9x parent hardlinks: {}", e);
             }
         }
+
+        // Apply hardlinks for Win9x parent VHDs (86Box path) to save disk space.
+        match copy::apply_86box_parent_links(&cached_dir, base_dir) {
+            Ok(count) if count > 0 => {
+                tracing::info!(
+                    "Hardlinked {} 86Box parent VHDs for '{}'",
+                    count,
+                    game.title
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("Failed to apply 86Box parent hardlinks: {}", e);
+            }
+        }
     }
 
     // Use the platform-appropriate games root for adapt_conf. Falls back to
     // cached_dir when source is unavailable (e.g. unmounted drive).
-    let conf_path = if game.platform == Platform::Win9x {
-        tracing::info!("Adapting 86Box configuration");
-        eighty_six_box_conf::adapt_cfg(&cached_dir)?
+    let (conf_path, emulator_variant) = if game.platform == Platform::Win9x {
+        // Detect emulator type from config files present in the cached game directory.
+        match eighty_six_box_conf::find_cfg_file(&cached_dir) {
+            Ok(_) => {
+                // .cfg file found → 86Box path
+                tracing::info!("Detected 86Box config, adapting for 86Box");
+                let cfg = eighty_six_box_conf::adapt_cfg(&cached_dir)?;
+
+                // Create child VHDs before launch
+                vhd::create_child_vhds(&cached_dir, &cfg)?;
+
+                (cfg, DosboxVariant::EightySixBox)
+            }
+            Err(_) => {
+                // No .cfg → DOSBox-X path (use standard dosbox conf adapter)
+                tracing::info!("No 86Box config found, adapting for DOSBox-X");
+                let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+                let root_folder_normalized = root_folder.replace('\\', "/");
+                let game_source_dir = games_root_for_platform
+                    .map(|root| root.join(&root_folder_normalized))
+                    .unwrap_or_else(|| cached_dir.clone());
+                let conf = dosbox_conf::adapt_conf_win9x(
+                    &game_source_dir,
+                    &cached_dir,
+                    config.mt32_rom_dir.as_deref(),
+                )?;
+
+                // Pre-execute vhdmake operations on the host.  DOSBox-X's
+                // vhdmake on Linux creates differencing VHDs with broken
+                // parent locator paths (the W2ku locator points to the child
+                // instead of the parent).  We copy the parent VHD to the
+                // child path and comment out the vhdmake line so DOSBox-X
+                // skips the broken command.
+                vhd::preexecute_vhdmake(&conf)?;
+
+                (conf, DosboxVariant::DosboxX)
+            }
+        }
     } else {
         let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
         let root_folder_normalized = root_folder.replace('\\', "/");
@@ -171,17 +226,20 @@ pub fn prepare_game(
             .unwrap_or_else(|| cached_dir.clone());
 
         tracing::info!("Adapting DOSBox configuration");
-        dosbox_conf::adapt_conf(
+        let conf = dosbox_conf::adapt_conf(
             &game_source_dir,
             &cached_dir,
             config.mt32_rom_dir.as_deref(),
-        )?
+        )?;
+        // DOS/Win3x: variant will be determined by resolver; use DosboxX as default
+        (conf, DosboxVariant::DosboxX)
     };
 
     Ok(PreparedGame {
         conf_path,
         cached_dir,
         was_downloaded: !was_cached,
+        emulator_variant,
     })
 }
 
@@ -273,7 +331,20 @@ pub fn update_cached_confs(
         };
 
         let update_result = if game.platform == Platform::Win9x {
-            eighty_six_box_conf::adapt_cfg(&cached_game.path)
+            // Detect emulator type from config files present in cached directory
+            match eighty_six_box_conf::find_cfg_file(&cached_game.path) {
+                Ok(_) => eighty_six_box_conf::adapt_cfg(&cached_game.path),
+                Err(_) => {
+                    let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
+                    let root_folder_normalized = root_folder.replace('\\', "/");
+                    let game_source_dir = games_root.join(&root_folder_normalized);
+                    dosbox_conf::adapt_conf_win9x(
+                        &game_source_dir,
+                        &cached_game.path,
+                        config.mt32_rom_dir.as_deref(),
+                    )
+                }
+            }
         } else {
             let root_folder = game.root_folder.as_deref().unwrap_or(&game.id);
             let root_folder_normalized = root_folder.replace('\\', "/");

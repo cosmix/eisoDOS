@@ -3,6 +3,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 use crate::catalog::game::Platform;
 use crate::catalog::Game;
+use crate::runner::copy::{WIN31_BASE_DIR, WIN9X_BASE_DIR};
 use crate::{EisodosConfig, EisodosError};
 
 #[derive(Debug)]
@@ -111,6 +112,29 @@ impl CacheManager {
             return Ok(0);
         }
         calculate_dir_size(&games_dir)
+    }
+
+    /// Remove cached Win3.1 and Win9x base files (shared VHD parents).
+    pub fn clear_bases(&self) -> Result<(), EisodosError> {
+        for dir_name in [WIN31_BASE_DIR, WIN9X_BASE_DIR] {
+            let path = self.cache_dir.join(dir_name);
+            if path.exists() {
+                std::fs::remove_dir_all(&path).map_err(EisodosError::Io)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Calculate total size of cached base files.
+    pub fn bases_size(&self) -> Result<u64, EisodosError> {
+        let mut total = 0u64;
+        for dir_name in [WIN31_BASE_DIR, WIN9X_BASE_DIR] {
+            let path = self.cache_dir.join(dir_name);
+            if path.exists() {
+                total += calculate_dir_size(&path)?;
+            }
+        }
+        Ok(total)
     }
 }
 
@@ -316,5 +340,93 @@ mod tests {
         assert!(manager.remove("../escape").is_err());
         assert!(manager.remove("game/../../escape").is_err());
         assert!(manager.remove("game\\..\\escape").is_err());
+    }
+
+    #[test]
+    fn test_bases_size_returns_zero_when_no_base_dirs() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let size = manager.bases_size().unwrap();
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn test_bases_size_counts_win31_and_win9x() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let win31_dir = config.cache_dir.join("win31-base");
+        let win9x_dir = config.cache_dir.join("win9x-base");
+        std::fs::create_dir_all(&win31_dir).unwrap();
+        std::fs::create_dir_all(&win9x_dir).unwrap();
+        std::fs::write(win31_dir.join("base.vhd"), b"win31data").unwrap(); // 9 bytes
+        std::fs::write(win9x_dir.join("base.vhd"), b"win9xdata!").unwrap(); // 10 bytes
+
+        let size = manager.bases_size().unwrap();
+        assert_eq!(size, 19);
+    }
+
+    #[test]
+    fn test_bases_size_counts_partial_dirs() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        // Only win9x-base exists
+        let win9x_dir = config.cache_dir.join("win9x-base");
+        std::fs::create_dir_all(&win9x_dir).unwrap();
+        std::fs::write(win9x_dir.join("base.vhd"), b"hello").unwrap(); // 5 bytes
+
+        let size = manager.bases_size().unwrap();
+        assert_eq!(size, 5);
+    }
+
+    #[test]
+    fn test_clear_bases_removes_both_dirs() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        let win31_dir = config.cache_dir.join("win31-base");
+        let win9x_dir = config.cache_dir.join("win9x-base");
+        std::fs::create_dir_all(&win31_dir).unwrap();
+        std::fs::create_dir_all(&win9x_dir).unwrap();
+        std::fs::write(win31_dir.join("base.vhd"), b"data").unwrap();
+        std::fs::write(win9x_dir.join("base.vhd"), b"data").unwrap();
+
+        manager.clear_bases().unwrap();
+
+        assert!(!win31_dir.exists());
+        assert!(!win9x_dir.exists());
+    }
+
+    #[test]
+    fn test_clear_bases_succeeds_when_no_base_dirs_exist() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        // Should not error even when neither dir exists
+        manager.clear_bases().unwrap();
+    }
+
+    #[test]
+    fn test_clear_bases_removes_only_existing_dir() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = create_test_config(&temp_dir);
+        let manager = CacheManager::new(&config);
+
+        // Only win31-base exists
+        let win31_dir = config.cache_dir.join("win31-base");
+        std::fs::create_dir_all(&win31_dir).unwrap();
+        std::fs::write(win31_dir.join("base.vhd"), b"data").unwrap();
+
+        manager.clear_bases().unwrap();
+
+        assert!(!win31_dir.exists());
+        // win9x-base was never created, clear_bases should not error
     }
 }

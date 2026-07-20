@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
-use crate::resolver::{DosboxVariant, ResolvedDosbox};
+use crate::resolver::{DosboxSource, DosboxVariant, ResolvedDosbox};
 use crate::EisodosError;
 
 pub fn launch(
@@ -36,8 +36,18 @@ fn build_command(dosbox: &ResolvedDosbox, conf_path: &Path, game_dir: &Path) -> 
         Command::new(&dosbox.path)
     } else {
         let mut command = Command::new(&dosbox.launch_cmd[0]);
-        for arg in &dosbox.launch_cmd[1..] {
-            command.arg(arg);
+        if dosbox.source == DosboxSource::Flatpak && dosbox.launch_cmd.len() >= 3 {
+            // Flatpak sandbox: grant filesystem access to the game directory.
+            // Inserted before the app ID: flatpak run --filesystem=<dir> <app_id>
+            for arg in &dosbox.launch_cmd[1..dosbox.launch_cmd.len() - 1] {
+                command.arg(arg);
+            }
+            command.arg(format!("--filesystem={}", game_dir.display()));
+            command.arg(&dosbox.launch_cmd[dosbox.launch_cmd.len() - 1]);
+        } else {
+            for arg in &dosbox.launch_cmd[1..] {
+                command.arg(arg);
+            }
         }
         command
     };
@@ -47,7 +57,8 @@ fn build_command(dosbox: &ResolvedDosbox, conf_path: &Path, game_dir: &Path) -> 
             cmd.arg("--vmpath");
             cmd.arg(game_dir);
             cmd.arg("--config");
-            cmd.arg(conf_path);
+            // 86Box resolves --config relative to --vmpath, so pass just the filename
+            cmd.arg(conf_path.file_name().unwrap_or(conf_path.as_os_str()));
             cmd.arg("--noconfirm");
         }
         _ => {
@@ -121,11 +132,12 @@ mod tests {
         assert_eq!(program, "flatpak");
 
         let args: Vec<_> = cmd.get_args().collect();
-        assert!(args.len() >= 4);
+        assert!(args.len() >= 5);
         assert_eq!(args[0], "run");
-        assert_eq!(args[1], "com.dosbox_x.DOSBox-X");
-        assert_eq!(args[2], "-conf");
-        assert_eq!(args[3], "/path/to/dosbox.conf");
+        assert_eq!(args[1], "--filesystem=/path/to/game");
+        assert_eq!(args[2], "com.dosbox_x.DOSBox-X");
+        assert_eq!(args[3], "-conf");
+        assert_eq!(args[4], "/path/to/dosbox.conf");
     }
 
     #[test]
@@ -162,7 +174,38 @@ mod tests {
         assert_eq!(args[0], "--vmpath");
         assert_eq!(args[1], "/path/to/game");
         assert_eq!(args[2], "--config");
-        assert_eq!(args[3], "/path/to/86box_adapted.cfg");
+        // 86Box resolves --config relative to --vmpath, so only the filename is passed
+        assert_eq!(args[3], "86box_adapted.cfg");
         assert_eq!(args[4], "--noconfirm");
+    }
+
+    #[test]
+    fn test_build_command_eighty_six_box_flatpak() {
+        let dosbox = ResolvedDosbox {
+            path: PathBuf::from("net._86box._86Box"),
+            variant: DosboxVariant::EightySixBox,
+            launch_cmd: vec![
+                "flatpak".to_string(),
+                "run".to_string(),
+                "net._86box._86Box".to_string(),
+            ],
+            source: DosboxSource::Flatpak,
+        };
+        let conf_path = Path::new("/path/to/game/86box_adapted.cfg");
+        let game_dir = Path::new("/path/to/game");
+        let cmd = build_command(&dosbox, conf_path, game_dir);
+        let program = cmd.get_program();
+        assert_eq!(program, "flatpak");
+        let args: Vec<_> = cmd.get_args().collect();
+        // Flatpak gets --filesystem grant before app ID
+        assert_eq!(args[0], "run");
+        assert_eq!(args[1], "--filesystem=/path/to/game");
+        assert_eq!(args[2], "net._86box._86Box");
+        // Then 86Box-specific args
+        assert_eq!(args[3], "--vmpath");
+        assert_eq!(args[4], "/path/to/game");
+        assert_eq!(args[5], "--config");
+        assert_eq!(args[6], "86box_adapted.cfg");
+        assert_eq!(args[7], "--noconfirm");
     }
 }

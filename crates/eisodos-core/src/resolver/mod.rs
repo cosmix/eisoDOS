@@ -151,33 +151,8 @@ pub fn resolve(config: &EisodosConfig) -> Option<ResolvedDosbox> {
 pub fn resolve_for_platform(config: &EisodosConfig, platform: Platform) -> Option<ResolvedDosbox> {
     match platform {
         Platform::Win9x => {
-            // Check explicit eighty_six_box_path from config first
-            if let Some(ref path) = config.eighty_six_box_path {
-                if !path.as_os_str().is_empty() && path.exists() {
-                    tracing::debug!(
-                        "Using user-configured 86Box path for Win9x: {}",
-                        path.display()
-                    );
-                    return Some(ResolvedDosbox {
-                        path: path.clone(),
-                        variant: DosboxVariant::EightySixBox,
-                        launch_cmd: vec![path.to_string_lossy().to_string()],
-                        source: DosboxSource::Native,
-                    });
-                }
-            }
-
-            // Try auto-discovering 86Box from the system
-            let all_dosbox = collect_all_dosbox();
-            if let Some(eighty_six) = all_dosbox
-                .iter()
-                .find(|db| db.variant == DosboxVariant::EightySixBox)
-            {
-                tracing::debug!(
-                    "Auto-discovered 86Box for Win9x at {}",
-                    eighty_six.path.display()
-                );
-                return Some(eighty_six.clone());
+            if let Some(eighty_six) = resolve_86box(config) {
+                return Some(eighty_six);
             }
 
             // Fall back to standard DOSBox resolution (prefers DosboxX)
@@ -185,6 +160,49 @@ pub fn resolve_for_platform(config: &EisodosConfig, platform: Platform) -> Optio
             resolve(config)
         }
         Platform::Dos | Platform::Win3x => resolve(config),
+    }
+}
+
+/// Resolves an 86Box installation: explicit `eighty_six_box_path` from config
+/// if set and present, otherwise the first auto-discovered 86Box on the system.
+///
+/// Returns `None` when no 86Box is configured or discovered; callers decide
+/// whether to fall back to DOSBox resolution.
+fn resolve_86box(config: &EisodosConfig) -> Option<ResolvedDosbox> {
+    // Check explicit eighty_six_box_path from config first
+    if let Some(ref path) = config.eighty_six_box_path {
+        if !path.as_os_str().is_empty() && path.exists() {
+            tracing::debug!("Using user-configured 86Box path: {}", path.display());
+            return Some(ResolvedDosbox {
+                path: path.clone(),
+                variant: DosboxVariant::EightySixBox,
+                launch_cmd: vec![path.to_string_lossy().to_string()],
+                source: DosboxSource::Native,
+            });
+        }
+    }
+
+    // Auto-discover 86Box from the system
+    collect_all_dosbox()
+        .into_iter()
+        .find(|db| db.variant == DosboxVariant::EightySixBox)
+}
+
+/// Resolves the best emulator for a specific variant requirement.
+///
+/// When the game preparation phase has already determined the required emulator
+/// (e.g., 86Box for .cfg files, DOSBox-X for .conf files), this function
+/// resolves the matching emulator installation.
+///
+/// - `EightySixBox` → checks explicit config path, then auto-discovers 86Box
+/// - Any DOSBox variant → delegates to standard `resolve()` (prefers DosboxX > Staging > Classic)
+pub fn resolve_variant(config: &EisodosConfig, variant: DosboxVariant) -> Option<ResolvedDosbox> {
+    match variant {
+        DosboxVariant::EightySixBox => resolve_86box(config),
+        _ => {
+            // For DOSBox variants, use standard resolution
+            resolve(config)
+        }
     }
 }
 
@@ -234,7 +252,7 @@ mod tests {
 
     #[test]
     fn test_resolve_priority_dosboxx_preferred() {
-        let mut dosbox_list = vec![
+        let mut dosbox_list = [
             ResolvedDosbox {
                 path: PathBuf::from("/usr/bin/dosbox"),
                 variant: DosboxVariant::Classic,
@@ -336,7 +354,7 @@ mod tests {
     #[test]
     fn test_resolve_for_platform_win9x_prefers_86box() {
         // Build a list with both DosboxX and EightySixBox entries, simulate Win9x selection
-        let dosbox_list = vec![
+        let dosbox_list = [
             ResolvedDosbox {
                 path: PathBuf::from("/usr/bin/dosbox-x"),
                 variant: DosboxVariant::DosboxX,
@@ -379,7 +397,7 @@ mod tests {
     #[test]
     fn test_priority_scoring_includes_eighty_six_box() {
         // Verify EightySixBox gets priority 3 (lowest) in the scoring
-        let mut dosbox_list = vec![
+        let mut dosbox_list = [
             ResolvedDosbox {
                 path: PathBuf::from("/usr/bin/86Box"),
                 variant: DosboxVariant::EightySixBox,

@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use crate::EisodosError;
 
-/// Known parent VHD basenames used by eXoWin9x. These shared disk images
-/// live in `emulators/dosbox/x98/parent/` and are referenced by bare name
-/// in game configs. We rewrite bare occurrences to that canonical prefix.
+/// Known child/runtime VHD filenames referenced by bare name in eXoWin9x 86Box
+/// game configs. These are differencing (child) VHDs created at launch time
+/// under `<game_dir>/` and resolved by 86Box via `--vmpath`.
 const PARENT_VHD_NAMES: &[&str] = &[
     "W98-C.vhd",
     "W98-C-Net.vhd",
@@ -83,8 +83,9 @@ pub fn find_cfg_file(dir: &Path) -> Result<PathBuf, EisodosError> {
 /// - Values starting with `../../`: strip ALL leading `../` components; the
 ///   remainder is a path relative to `cached_dir` (the Win9x collection
 ///   structure is preserved inside the cache).
-/// - Bare filenames matching known parent VHD names (case-insensitive):
-///   prepend `emulators/dosbox/x98/parent/` so 86Box finds the shared image.
+/// - Bare filenames matching known child VHD names (case-insensitive):
+///   passed through unchanged; 86Box resolves them via `--vmpath` and the
+///   child VHD is created at launch time by the VHD module.
 /// - All values: backslashes replaced with forward slashes.
 ///
 /// Output is written to `cached_dir/86box_adapted.cfg`.
@@ -189,16 +190,17 @@ fn rewrite_value(value: &str, _cached_dir: &Path) -> String {
     }
 
     // After stripping, check whether the result is a bare filename that matches
-    // a known parent VHD. We only treat it as bare if there are no directory
-    // separators left in the stripped portion.
+    // a known child VHD name. We only treat it as bare if there are no directory
+    // separators left in the stripped portion. Return as-is — 86Box resolves
+    // bare names via --vmpath, and the child VHD is created at launch time.
     if !stripped.contains('/') && is_parent_vhd(stripped) {
-        return format!("emulators/dosbox/x98/parent/{}", stripped);
+        return stripped.to_string();
     }
 
     // If there was no leading "../" at all, check if the *original* normalised
-    // value is a bare parent VHD name (no separators).
+    // value is a bare child VHD name (no separators) — pass it through unchanged.
     if normalised == stripped && !normalised.contains('/') && is_parent_vhd(&normalised) {
-        return format!("emulators/dosbox/x98/parent/{}", normalised);
+        return normalised;
     }
 
     stripped.to_string()
@@ -243,23 +245,22 @@ mod tests {
     // ── rewrite_value tests ─────────────────────────────────────────────────
 
     #[test]
-    fn test_bare_vhd_name_resolves_to_parent_dir() {
+    fn test_bare_vhd_name_passthrough() {
         let cached_dir = Path::new("/cache/mygame");
         let result = rewrite_value("W98-C.vhd", cached_dir);
-        assert_eq!(result, "emulators/dosbox/x98/parent/W98-C.vhd");
+        assert_eq!(result, "W98-C.vhd");
     }
 
     #[test]
     fn test_bare_vhd_name_case_insensitive() {
         let cached_dir = Path::new("/cache/mygame");
-        // All known VHDs — check each one resolves correctly
+        // All known child VHDs — each should pass through unchanged (bare name)
         for vhd in PARENT_VHD_NAMES {
             let result = rewrite_value(vhd, cached_dir);
-            assert!(
-                result.starts_with("emulators/dosbox/x98/parent/"),
-                "VHD '{}' should resolve to parent dir, got: {}",
-                vhd,
-                result
+            assert_eq!(
+                result, *vhd,
+                "VHD '{}' should pass through unchanged, got: {}",
+                vhd, result
             );
         }
     }
@@ -290,9 +291,9 @@ mod tests {
     #[test]
     fn test_backslash_normalisation_bare_vhd() {
         let cached_dir = Path::new("/cache");
-        // Backslash-only bare VHD names should still be recognised
+        // Bare child VHD names should pass through unchanged
         let result = rewrite_value("W98-C-Net.vhd", cached_dir);
-        assert_eq!(result, "emulators/dosbox/x98/parent/W98-C-Net.vhd");
+        assert_eq!(result, "W98-C-Net.vhd");
     }
 
     #[test]
@@ -484,11 +485,15 @@ cdrom_01_image_path = ..\..\eXoWin9x\SomeGame\cd.iso
             "hdd_01_fn not rewritten: {}",
             adapted
         );
-        // Bare VHD → parent dir
+        // Bare child VHD → passed through as-is (resolved via --vmpath at launch)
         assert!(
-            adapted.contains("hdd_02_fn")
-                && adapted.contains("emulators/dosbox/x98/parent/W98-C.vhd"),
-            "hdd_02_fn not resolved to parent: {}",
+            adapted.contains("hdd_02_fn") && adapted.contains("W98-C.vhd"),
+            "hdd_02_fn bare VHD should pass through unchanged: {}",
+            adapted
+        );
+        assert!(
+            !adapted.contains("emulators/dosbox/x98/parent/"),
+            "hdd_02_fn should NOT be prefixed with dosbox parent path: {}",
             adapted
         );
         // Floppy

@@ -52,6 +52,19 @@ pub fn discover() -> Vec<ResolvedDosbox> {
             "DOSBox.exe",
             DosboxVariant::Classic,
         ),
+        // 86Box
+        (
+            "ProgramFiles",
+            "86Box",
+            "86Box.exe",
+            DosboxVariant::EightySixBox,
+        ),
+        (
+            "ProgramFiles(x86)",
+            "86Box",
+            "86Box.exe",
+            DosboxVariant::EightySixBox,
+        ),
     ];
 
     for (env_var, dir_name, exe_name, variant) in search_paths {
@@ -93,6 +106,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         ("DOSBox-X", "dosbox-x.exe", DosboxVariant::DosboxX),
         ("DOSBox Staging", "dosbox.exe", DosboxVariant::Staging),
         ("DOSBox", "DOSBox.exe", DosboxVariant::Classic),
+        ("86Box", "86Box.exe", DosboxVariant::EightySixBox),
     ];
 
     for (dir_name, exe_name, variant) in drive_root_paths {

@@ -13,6 +13,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         ("DOSBox-X.app", DosboxVariant::DosboxX),
         ("DOSBox Staging.app", DosboxVariant::Staging),
         ("DOSBox.app", DosboxVariant::Classic),
+        ("86Box.app", DosboxVariant::EightySixBox),
     ];
 
     for (app_name, variant) in app_bundles {
@@ -48,6 +49,7 @@ pub fn discover() -> Vec<ResolvedDosbox> {
         ("dosbox-x", DosboxVariant::DosboxX),
         ("dosbox-staging", DosboxVariant::Staging),
         ("dosbox", DosboxVariant::Classic),
+        ("86box", DosboxVariant::EightySixBox),
     ];
 
     for base_path in homebrew_paths {

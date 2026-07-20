@@ -256,9 +256,11 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config_path = temp_dir.path().join("config.toml");
 
-        let mut config = EisodosConfig::default();
-        config.source_path = PathBuf::from("/test/source");
-        config.preferred_dosbox = Some("dosbox-x".to_string());
+        let config = EisodosConfig {
+            source_path: PathBuf::from("/test/source"),
+            preferred_dosbox: Some("dosbox-x".to_string()),
+            ..Default::default()
+        };
 
         config.save_to(&config_path).unwrap();
         assert!(config_path.exists());
@@ -412,8 +414,10 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config_path = temp_dir.path().join("config.toml");
 
-        let mut config = EisodosConfig::default();
-        config.eighty_six_box_path = Some(PathBuf::from("/usr/bin/86Box"));
+        let config = EisodosConfig {
+            eighty_six_box_path: Some(PathBuf::from("/usr/bin/86Box")),
+            ..Default::default()
+        };
 
         config.save_to(&config_path).unwrap();
         let loaded = EisodosConfig::load_from(&config_path).unwrap();

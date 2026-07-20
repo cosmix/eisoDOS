@@ -14,11 +14,32 @@ pub fn adapt_conf(
     cached_dir: &Path,
     mt32_rom_dir: Option<&Path>,
 ) -> Result<PathBuf, EisodosError> {
+    adapt_conf_inner(game_dir, cached_dir, mt32_rom_dir, false)
+}
+
+/// Adapt a DOSBox-X conf for a Win9x game.
+///
+/// Win9x games need `vmemsize=8` so the S3 Trio64 driver in Windows 98 can
+/// offer resolutions beyond 640x480 16 colors.
+pub fn adapt_conf_win9x(
+    game_dir: &Path,
+    cached_dir: &Path,
+    mt32_rom_dir: Option<&Path>,
+) -> Result<PathBuf, EisodosError> {
+    adapt_conf_inner(game_dir, cached_dir, mt32_rom_dir, true)
+}
+
+fn adapt_conf_inner(
+    game_dir: &Path,
+    cached_dir: &Path,
+    mt32_rom_dir: Option<&Path>,
+    win9x: bool,
+) -> Result<PathBuf, EisodosError> {
     let conf_file = find_conf_file(cached_dir)?;
 
     let content = fs::read_to_string(&conf_file).map_err(EisodosError::Io)?;
 
-    let adapted = rewrite_paths(&content, game_dir, cached_dir, mt32_rom_dir);
+    let adapted = rewrite_paths(&content, game_dir, cached_dir, mt32_rom_dir, win9x);
 
     let final_content = match super::dosbox_overrides::read_overrides(cached_dir)? {
         Some(overrides) if !overrides.is_empty() => {
@@ -85,6 +106,7 @@ fn rewrite_paths(
     game_dir: &Path,
     cached_dir: &Path,
     mt32_rom_dir: Option<&Path>,
+    win9x: bool,
 ) -> String {
     let mut result = String::new();
     let mut in_autoexec = false;
@@ -97,6 +119,7 @@ fn rewrite_paths(
     let force_output_auto = cfg!(target_os = "windows");
     let mut saw_sdl = false;
     let mut in_dos = false;
+    let mut in_video = false;
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -126,6 +149,7 @@ fn rewrite_paths(
             in_midi = trimmed.eq_ignore_ascii_case("[midi]");
             in_sdl = trimmed.eq_ignore_ascii_case("[sdl]");
             in_dos = trimmed.eq_ignore_ascii_case("[dos]");
+            in_video = trimmed.eq_ignore_ascii_case("[video]");
             if in_midi {
                 midi_has_mt32_romdir = false;
             }
@@ -212,6 +236,44 @@ fn rewrite_paths(
             rewritten
         };
 
+        // Force automount=false for Win9x games to prevent DOSBox-X from
+        // exposing the host filesystem to the emulated Windows 98 environment.
+        // Without this, games running inside Win98 could write to the host
+        // desktop or other directories.
+        let rewritten = if win9x && in_dos {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if key.eq_ignore_ascii_case("automount") || key.eq_ignore_ascii_case("automountall")
+                {
+                    format!("{}= false", k)
+                } else {
+                    rewritten
+                }
+            } else {
+                rewritten
+            }
+        } else {
+            rewritten
+        };
+
+        // Win9x games need adequate video memory so the S3 Trio64 driver in
+        // Windows 98 can offer resolutions beyond 640x480 16 colors.  The
+        // eXoWin9x confs ship vmemsize=-1 (auto) which may resolve too low
+        // on Linux.  Only override auto; respect explicit values.
+        let rewritten = if win9x && in_video {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("vmemsize") && v.trim() == "-1" {
+                    "vmemsize                = 8".to_string()
+                } else {
+                    rewritten
+                }
+            } else {
+                rewritten
+            }
+        } else {
+            rewritten
+        };
+
         result.push_str(&rewritten);
         result.push('\n');
 
@@ -282,8 +344,28 @@ fn rewrite_mt32_line(line: &str, rom_dir: &Path) -> String {
     }
 }
 
+/// Parse `BOOT -l <letter>` (vanilla DOSBox syntax) and return the drive
+/// letter in uppercase.  Returns `None` if the line isn't a `BOOT -l` command.
+fn parse_boot_dash_l(upper: &str) -> Option<char> {
+    let trimmed = upper.trim();
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() >= 3 && parts[0] == "BOOT" && parts[1] == "-L" {
+        let letter = parts[2].trim_end_matches(':');
+        if letter.len() == 1 {
+            return letter.chars().next();
+        }
+    }
+    None
+}
+
 fn rewrite_line(line: &str, game_dir: &Path, cached_dir: &Path) -> String {
     let upper = line.to_uppercase();
+
+    // DOSBox-X ignores the vanilla-DOSBox `BOOT -l <letter>` syntax.
+    // Rewrite to `BOOT <LETTER>:` which DOSBox-X supports.
+    if let Some(letter) = parse_boot_dash_l(&upper) {
+        return format!("BOOT {}:", letter);
+    }
 
     if upper.contains("MOUNT") || upper.contains("IMGMOUNT") || upper.contains("VHDMAKE") {
         let mut result = String::new();
@@ -338,13 +420,29 @@ fn rewrite_unquoted_mount(line: &str, game_dir: &Path, cached_dir: &Path) -> Str
                 || part.starts_with("../"))
             && !part.starts_with('-')
         {
-            result_parts.push(rewrite_path_token(part, game_dir, cached_dir));
+            let rewritten = rewrite_path_token(part, game_dir, cached_dir);
+            // Absolute Linux paths start with '/' which DOS interprets as a
+            // switch character.  Quoting prevents IMGMOUNT/MOUNT/VHDMAKE from
+            // misreading the path as command-line options.
+            if rewritten.starts_with('/') {
+                result_parts.push(format!("\"{}\"", rewritten));
+            } else {
+                result_parts.push(rewritten);
+            }
         } else {
             result_parts.push(part.to_string());
         }
     }
 
     result_parts.join(" ")
+}
+
+/// Normalizes a path component for fuzzy matching by standardizing common
+/// character variations found in eXoDOS collection paths.
+fn normalize_path_component(s: &str) -> String {
+    s.to_ascii_lowercase()
+        .replace(" & ", " and ")
+        .replace("&", " and ")
 }
 
 /// Resolves a relative path against a base directory, matching each component
@@ -363,15 +461,26 @@ fn resolve_path_case_insensitive(base: &Path, relative: &str) -> PathBuf {
         if exact.exists() {
             current = exact;
         } else if let Ok(entries) = fs::read_dir(&current) {
-            let found = entries.filter_map(|e| e.ok()).find(|e| {
+            let entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+            // Try case-insensitive match first.
+            let found = entries.iter().find(|e| {
                 e.file_name()
                     .to_string_lossy()
                     .eq_ignore_ascii_case(component)
             });
-            current = match found {
-                Some(entry) => entry.path(),
-                None => exact,
-            };
+            if let Some(entry) = found {
+                current = entry.path();
+            } else {
+                // Fallback: normalize "&" vs "And" variations.
+                let needle = normalize_path_component(component);
+                let found = entries
+                    .iter()
+                    .find(|e| normalize_path_component(&e.file_name().to_string_lossy()) == needle);
+                current = match found {
+                    Some(entry) => entry.path(),
+                    None => exact,
+                };
+            }
         } else {
             current = exact;
         }
@@ -380,8 +489,16 @@ fn resolve_path_case_insensitive(base: &Path, relative: &str) -> PathBuf {
 }
 
 fn rewrite_path_token(token: &str, game_dir: &Path, cached_dir: &Path) -> String {
+    // Neutralize absolute (leading '/') and drive-letter (e.g. "C:...") tokens by
+    // redirecting them into the cached game dir. Passing them through verbatim would
+    // let a tampered conf from an untrusted collection MOUNT an arbitrary host path
+    // (e.g. `MOUNT C "/etc"`) and manipulate it via attacker-controlled autoexec DOS
+    // commands, escaping the cached-dir confinement the interior-traversal check below
+    // enforces. Redirecting (rather than dropping) keeps the MOUNT command
+    // syntactically valid while confining it to the cached dir.
     if token.starts_with('/') || (token.len() > 1 && token.as_bytes().get(1) == Some(&b':')) {
-        return token.to_string();
+        tracing::warn!("Neutralizing absolute/drive-letter path: {}", token);
+        return path_to_dosbox_string(cached_dir);
     }
 
     let normalized = token.replace('\\', "/");
@@ -443,7 +560,7 @@ game.exe
 exit
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains(&format!(
             r#"MOUNT C "{}""#,
@@ -471,7 +588,7 @@ exit
     }
 
     #[test]
-    fn test_absolute_paths_unchanged() {
+    fn test_absolute_paths_neutralized() {
         let game_dir = Path::new("/game/dir");
         let cached_dir = Path::new("/cached/dir");
 
@@ -479,7 +596,32 @@ exit
 
         let output = rewrite_line(input, game_dir, cached_dir);
 
-        assert!(output.contains(r#""/absolute/path""#));
+        // The original absolute path must not survive, and the token must be
+        // confined to the cached game dir.
+        assert!(!output.contains("/absolute/path"));
+        assert!(output.contains(&format!(
+            r#"MOUNT C "{}""#,
+            path_to_dosbox_string(cached_dir)
+        )));
+    }
+
+    #[test]
+    fn test_drive_letter_paths_neutralized() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = r#"MOUNT C "D:\games""#;
+
+        let output = rewrite_line(input, game_dir, cached_dir);
+
+        // A Windows drive-letter path must not reference the original host
+        // location; it is redirected into the cached game dir.
+        assert!(!output.contains("D:"));
+        assert!(!output.contains("games"));
+        assert!(output.contains(&format!(
+            r#"MOUNT C "{}""#,
+            path_to_dosbox_string(cached_dir)
+        )));
     }
 
     #[test]
@@ -494,7 +636,7 @@ MOUNT D ".\game2"
 IMGMOUNT E ".\disc.iso" -t iso
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains(&format!(
             r#"MOUNT C "{}""#,
@@ -616,10 +758,10 @@ imgmount d ".\eXoDOS\kyra1\cd\file.cue" -t cdrom
 c:
 cd kyracd
 "#;
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains(&format!(
-            "mount c {}",
+            r#"mount c "{}""#,
             path_to_dosbox_string(&cached_dir.join("eXoDOS/kyra1"))
         )));
         assert!(output.contains(&format!(
@@ -709,7 +851,7 @@ romdir=.\mt32
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir), false);
 
         // mididevice should be left as-is (per-game setting)
         assert!(output.contains("mididevice=auto"));
@@ -719,9 +861,9 @@ c:
         assert!(output.contains("soundfont=.\\mt32\\SoundCanvas.sf2"));
         // DOSBox-X compatible mt32.romdir should be injected into [midi]
         assert!(output.contains("mt32.romdir=/home/user/roms/mt32"));
-        // autoexec paths should still be rewritten normally
+        // autoexec paths should still be rewritten normally (quoted for Linux `/` prefix)
         assert!(output.contains(&format!(
-            "mount c {}",
+            r#"mount c "{}""#,
             path_to_dosbox_string(&cached_dir.join("eXoDOS/dune"))
         )));
     }
@@ -743,7 +885,7 @@ mt32.romdir=.\mt32
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir), false);
 
         // mt32.romdir should be rewritten in place, not duplicated
         let romdir_count = output.matches("mt32.romdir=").count();
@@ -771,7 +913,7 @@ mt32.romdir=.\mt32
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir), false);
 
         // soundfont left alone, romdir rewritten
         assert!(output.contains("fluid.soundfont=.\\mt32\\SoundCanvas.sf2"));
@@ -790,7 +932,7 @@ mt32.romdir=.\mt32
 @mount c .\eXoDOS\dune
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         // Without mt32_rom_dir, the mt32 line should stay unchanged
         assert!(output.contains("mt32.romdir=.\\mt32"));
@@ -845,7 +987,7 @@ output=opengl
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains("using_gl_scaling=true"));
         assert!(!output.contains("using_gl_scaling=false"));
@@ -870,7 +1012,7 @@ using_gl_scaling=true
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         let count = output.matches("using_gl_scaling=true").count();
         assert_eq!(count, 1, "using_gl_scaling should appear exactly once");
@@ -889,7 +1031,7 @@ output=opengl
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains("using_gl_scaling=true"));
         assert!(output.contains("fullscreen=false"));
@@ -905,7 +1047,7 @@ c:
 game.exe
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains("[sdl]"));
         assert!(output.contains("using_gl_scaling=true"));
@@ -930,7 +1072,7 @@ c:
 game.exe
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir), false);
 
         // MIXER boost should appear right after [autoexec]
         let autoexec_pos = output.find("[autoexec]").unwrap();
@@ -957,7 +1099,7 @@ fullscreen=false
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(
             !output.contains("@MIXER"),
@@ -990,7 +1132,7 @@ game.exe
 exit
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir));
+        let output = rewrite_paths(input, game_dir, cached_dir, Some(rom_dir), false);
 
         // GL scaling forced true
         assert!(output.contains("using_gl_scaling=true"));
@@ -1067,7 +1209,7 @@ c:
 exit
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         // On Linux (case-sensitive FS), the path should resolve to actual case on disk.
         // On macOS/Windows (case-insensitive FS), the filesystem handles it natively
@@ -1100,7 +1242,7 @@ umb            = false
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(
             output.contains("xms            = true"),
@@ -1125,7 +1267,7 @@ ems = true
 c:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         assert!(output.contains("xms = true"));
         let xms_count = output.matches("xms").count();
@@ -1139,7 +1281,7 @@ c:
 
         // Test with different whitespace styles
         let input = "[dos]\nXMS=false\n[autoexec]\nc:\n";
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
         assert!(
             output.contains("XMS= true"),
             "Should preserve original key casing: {}",
@@ -1190,7 +1332,7 @@ IMGMOUNT D ".\cd\cd.iso" -t iso
 BOOT C:
 "#;
 
-        let output = rewrite_paths(input, game_dir, cached_dir, None);
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
 
         // VHDMAKE paths should be rewritten
         assert!(
@@ -1214,5 +1356,161 @@ BOOT C:
             "IMGMOUNT iso path should be rewritten: {}",
             output
         );
+    }
+
+    #[test]
+    fn test_boot_dash_l_rewritten_to_boot_colon() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "[autoexec]\nBOOT -l c\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
+        assert!(
+            output.contains("BOOT C:"),
+            "BOOT -l c should become BOOT C:: {}",
+            output
+        );
+        assert!(
+            !output.contains("-l"),
+            "Original -l should be removed: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_boot_dash_l_case_insensitive() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "[autoexec]\nboot -l C\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
+        assert!(
+            output.contains("BOOT C:"),
+            "boot -l C should become BOOT C:: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_boot_colon_syntax_unchanged() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "[autoexec]\nBOOT C:\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
+        assert!(
+            output.contains("BOOT C:"),
+            "BOOT C: should remain unchanged: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_win9x_vmemsize_auto_forced_to_8() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "[video]\nvmemsize                = -1\nvmemsizekb              = 0\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, true);
+        assert!(
+            output.contains("vmemsize                = 8"),
+            "vmemsize=-1 should be forced to 8 for Win9x: {}",
+            output
+        );
+        assert!(
+            output.contains("vmemsizekb              = 0"),
+            "vmemsizekb should be unchanged: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_win9x_vmemsize_explicit_preserved() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "[video]\nvmemsize                = 4\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, true);
+        assert!(
+            output.contains("vmemsize                = 4"),
+            "explicit vmemsize should be preserved: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_non_win9x_vmemsize_unchanged() {
+        let game_dir = Path::new("/game/dir");
+        let cached_dir = Path::new("/cached/dir");
+
+        let input = "[video]\nvmemsize                = -1\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
+        assert!(
+            output.contains("vmemsize                = -1"),
+            "vmemsize should be unchanged for non-Win9x: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_win9x_forces_automount_false() {
+        let game_dir = Path::new("/game");
+        let cached_dir = Path::new("/cache");
+        let input = "[dos]\nautomount=true\nautomountall=true\n[autoexec]\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, true);
+        assert!(
+            output.contains("automount= false"),
+            "automount not forced: {}",
+            output
+        );
+        assert!(
+            output.contains("automountall= false"),
+            "automountall not forced: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_non_win9x_keeps_automount() {
+        let game_dir = Path::new("/game");
+        let cached_dir = Path::new("/cache");
+        let input = "[dos]\nautomount=true\n[autoexec]\n";
+        let output = rewrite_paths(input, game_dir, cached_dir, None, false);
+        assert!(
+            output.contains("automount=true"),
+            "automount should not change for non-win9x: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_resolve_path_ampersand_vs_and() {
+        let temp_dir = TempDir::new().unwrap();
+        let game_dir = temp_dir
+            .path()
+            .join("Command And Conquer - Red Alert (1996)");
+        fs::create_dir_all(&game_dir).unwrap();
+        let cue_file = game_dir.join("cd2.cue");
+        fs::write(&cue_file, "dummy").unwrap();
+
+        let result = resolve_path_case_insensitive(
+            temp_dir.path(),
+            "Command & Conquer - Red Alert (1996)/cd2.cue",
+        );
+        assert!(result.exists(), "Should resolve & to And: {:?}", result);
+        assert_eq!(result, cue_file);
+    }
+
+    #[test]
+    fn test_resolve_path_and_vs_ampersand() {
+        let temp_dir = TempDir::new().unwrap();
+        let game_dir = temp_dir.path().join("Tom & Jerry");
+        fs::create_dir_all(&game_dir).unwrap();
+        let file = game_dir.join("game.exe");
+        fs::write(&file, "dummy").unwrap();
+
+        let result = resolve_path_case_insensitive(temp_dir.path(), "Tom And Jerry/game.exe");
+        assert!(result.exists(), "Should resolve And to &: {:?}", result);
+        assert_eq!(result, file);
     }
 }
