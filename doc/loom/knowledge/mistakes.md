@@ -217,3 +217,23 @@ unquoted token; tokenize once, quote-aware.
 **Fix:** `rewrite_mount_line` + `tokenize_mount_line` (single quote-aware pass) + `MountKind`
 value-consuming switch tables, with `emit_path` routing every path position AND every rooted
 switch-value through `rewrite_path_token` (which confines via `path_sanitizer`).
+
+## A `#[cfg(unix)]` Test That Creates a Non-UTF-8 Filename Fails on macOS
+
+**What happened:** `cache::tests::test_list_cached_skips_non_utf8_dir_name` was gated `#[cfg(unix)]`
+and did `std::fs::create_dir(games_dir.join(OsStr::from_bytes(b"bad\xFFname"))).unwrap()`. It passed
+on the Linux `check` job but panicked on the macOS test matrix with
+`Os { code: 92, ... message: "Illegal byte sequence" }` (EILSEQ), failing CI for the v0.3.1 release.
+**Why:** macOS filesystems (APFS/HFS+) enforce valid UTF-8 in filenames at the syscall level, so a
+non-UTF-8 name cannot be created at all — the scenario the test constructs is physically impossible
+there. `#[cfg(unix)]` covers both Linux and macOS, but only Linux (and BSDs) permit arbitrary bytes
+in filenames. The Linux-only `check` job never exercised the macOS path, so it went unnoticed until
+the tag push ran the macOS matrix.
+**Prevention:** Tests that construct non-UTF-8 (or otherwise byte-arbitrary) filenames must be gated
+`#[cfg(target_os = "linux")]`, not `#[cfg(unix)]`. More generally, remember the CI asymmetry: the
+`check` job runs the FULL lint+test suite on Linux only; the macos/windows matrix runs `cargo test`
+alone. A `#[cfg(unix)]` test therefore first executes on macOS at tag-push time — after release.sh
+has already committed and pushed the tag.
+**Fix:** Re-gated the test to `#[cfg(target_os = "linux")]` with a comment explaining the EILSEQ
+constraint. The production behavior under test (`list_cached` skipping non-UTF-8 dir names) still has
+Linux coverage via the `check` job.
