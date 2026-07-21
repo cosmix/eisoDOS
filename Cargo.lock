@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "eisodos"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "eisodos-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bincode",
  "directories",
