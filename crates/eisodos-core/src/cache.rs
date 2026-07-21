@@ -378,7 +378,9 @@ mod tests {
         assert!(manager.remove("..").is_err());
     }
 
-    #[cfg(unix)]
+    // macOS filesystems (APFS/HFS+) reject non-UTF-8 filenames at the syscall
+    // level (EILSEQ), so this scenario can only be constructed on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_list_cached_skips_non_utf8_dir_name() {
         use std::os::unix::ffi::OsStrExt;
