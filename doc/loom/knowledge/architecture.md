@@ -47,7 +47,7 @@ eisodos/
 ## Data Flow
 
 1. User runs `eisodos` → main.rs loads config, dispatches to TUI or CLI handler
-2. Catalog: XML source(s) (DOS/Win3x/Win9x) → parser → Vec<Game> → merged GameIndex (bincode cached)
+2. Catalog: XML source(s) (DOS/Win3x/Win9x) → parser → Vec<Game> → merged GameIndex (cached with `bincode-next`)
 3. Search: query → nucleo-matcher fuzzy match → ranked results
 4. Launch: `prepare_game` detects config type (dosbox.conf vs 86Box `.cfg`) → copies/extracts game
    to cache → adapts config paths → `resolve_variant` picks the matching emulator → spawns process
@@ -56,7 +56,7 @@ eisodos/
 ## Module Dependencies
 
 - `eisodos` (binary) depends on `eisodos-core` (library)
-- `catalog` depends on: quick-xml, serde, nucleo-matcher, bincode
+- `catalog` depends on: quick-xml, serde, nucleo-matcher, bincode-next
 - `resolver` depends on: std::process and `which` (native/flatpak/snap/macos/windows probes)
 - `runner` depends on: catalog::Game, config, cache, resolver
 - `config` depends on: directories (XDG), toml, serde

@@ -21,7 +21,7 @@
 - `serde` with derive for all data types (Game, EisodosConfig)
 - XML: `quick-xml` with serde feature for LaunchBox XML
 - Config: `toml` for config files
-- Index cache: `bincode` v2 for fast binary serialization
+- Index cache: `bincode-next` with the bincode 2 wire format
 
 ## Path Conventions
 
@@ -58,7 +58,7 @@
 ## Dependency Management
 
 - Use `cargo add` for deps, never hand-edit Cargo.toml manifests
-- bincode v2 (NOT v3 which is a joke crate)
+- `bincode-next` is imported as `bincode` in `eisodos-core`
 - quick-xml with "serialize" feature for serde support
 
 ## String Safety

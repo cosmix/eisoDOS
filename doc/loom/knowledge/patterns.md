@@ -33,7 +33,7 @@ it across keystrokes rather than recreating it per search.
 
 ## Index Caching — bincode v2
 
-`GameIndex` is bincode-serialized for fast startup. Cache invalidation compares the XML source's
+`GameIndex` uses `bincode-next` with the bincode 2 wire format for fast startup. Cache invalidation compares the XML source's
 mtime against the cached `index.bin`. `load_or_build()` checks cache freshness and rebuilds from
 XML if stale; if the cached bytes fail to decode (corruption), it logs a warning and rebuilds from
 XML rather than erroring out, overwriting the corrupt cache.

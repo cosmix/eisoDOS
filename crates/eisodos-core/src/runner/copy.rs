@@ -300,7 +300,10 @@ fn extract_game_metadata(
     let mut total_bytes: u64 = 0;
     for i in 0..total_entries {
         if let Ok(entry) = archive.by_index(i) {
-            if entry.name().to_ascii_lowercase().starts_with(&prefix_lower) {
+            if entry
+                .name()
+                .is_ok_and(|name| name.to_ascii_lowercase().starts_with(&prefix_lower))
+            {
                 total_bytes += entry.size();
             }
         }
@@ -328,7 +331,9 @@ fn extract_game_metadata(
             .by_index(i)
             .map_err(|e| EisodosError::Runner(format!("Failed to access zip entry: {}", e)))?;
 
-        let entry_name = entry.name().to_string();
+        let entry_name = entry.name().map_err(|e| {
+            EisodosError::Runner(format!("Failed to decode metadata zip entry {i} name: {e}"))
+        })?;
         if !entry_name.to_ascii_lowercase().starts_with(&prefix_lower) {
             continue;
         }
@@ -619,7 +624,7 @@ fn extract_zips_single(
         if skip_reserved && !file.is_dir() && is_reserved_output_filename(&outpath) {
             tracing::warn!(
                 "Skipping metadata zip entry matching a reserved eisodos output filename: {}",
-                file.name()
+                outpath.display()
             );
             bytes_extracted += entry_size;
             continue;
@@ -1112,7 +1117,9 @@ fn extract_inner_zip(outer_zip_path: &Path, inner_zip_name: &str) -> Result<Vec<
             EisodosError::Runner(format!("Failed to access zip entry {}: {}", i, e))
         })?;
 
-        let entry_name = entry.name().to_string();
+        let entry_name = entry.name().map_err(|e| {
+            EisodosError::Runner(format!("Failed to decode utility zip entry {i} name: {e}"))
+        })?;
         if !entry_name.to_ascii_lowercase().ends_with(&inner_name_lower) {
             continue;
         }
@@ -1156,8 +1163,11 @@ fn sum_matching_entry_bytes(archive: &mut ZipArchive<fs::File>, prefixes: &[&str
     let mut total_bytes: u64 = 0;
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index(i) {
-            let entry_lower = entry.name().to_ascii_lowercase();
-            if !entry.is_dir() && entry_matches_prefixes(&entry_lower, prefixes) {
+            if !entry.is_dir()
+                && entry
+                    .name()
+                    .is_ok_and(|name| entry_matches_prefixes(&name.to_ascii_lowercase(), prefixes))
+            {
                 total_bytes += entry.size();
             }
         }
@@ -1238,7 +1248,12 @@ fn extract_vhd_parents_from_zip(
         })?;
 
         // Only extract files under one of the VHD parent paths (case-insensitive)
-        let entry_lower = entry.name().to_ascii_lowercase();
+        let entry_lower = entry
+            .name()
+            .map_err(|e| {
+                EisodosError::Runner(format!("Failed to decode inner zip entry {i} name: {e}"))
+            })?
+            .to_ascii_lowercase();
         if entry.is_dir() || !entry_matches_prefixes(&entry_lower, &prefixes) {
             continue;
         }

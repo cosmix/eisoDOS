@@ -3,9 +3,8 @@ members = ["crates/eisodos-core", "crates/eisodos"]
 resolver = "2"
 
 [workspace.dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
-tracing = "0.1.44"
-bincode = { version = "2", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tracing = "0.1.45"
 nucleo-matcher = "0.3.1"
-walkdir = "2.5.0"
-zip = { version = "8.6.0", default-features = false, features = ["deflate", "bzip2", "time", "aes-crypto"] }
+walkdir = "3.1.1"
+zip = { version = "9.10.0", default-features = false, features = ["deflate", "bzip2", "time", "aes-crypto"] }
