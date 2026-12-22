@@ -279,12 +279,15 @@ fn render_form(f: &mut Frame, app: &mut App, area: Rect) {
 
     let visible_start = editor.scroll_offset;
     let visible_end = (visible_start + max_visible).min(editor.fields.len());
+    let visible_fields = editor
+        .fields
+        .get(visible_start..visible_end)
+        .unwrap_or_default();
 
     let mut constraints = Vec::new();
     let mut current_group = "";
 
-    for i in visible_start..visible_end {
-        let field = &editor.fields[i];
+    for field in visible_fields {
         if field.group != current_group {
             constraints.push(Constraint::Length(1));
             current_group = field.group;
@@ -300,9 +303,7 @@ fn render_form(f: &mut Frame, app: &mut App, area: Rect) {
     let mut area_idx = 0;
     let mut current_group = "";
 
-    for i in visible_start..visible_end {
-        let field = &editor.fields[i];
-
+    for (i, field) in (visible_start..visible_end).zip(visible_fields) {
         if field.group != current_group && area_idx < field_areas.len() {
             let mut spans = vec![Span::styled("── ", theme::fg(theme::FAINT))];
             spans.extend(theme::gradient_spans(
@@ -341,8 +342,13 @@ fn compute_field_offset(
     let mut offset = 0;
     let mut current_group = "";
 
-    for i in visible_start..=field_index.min(editor.fields.len().saturating_sub(1)) {
-        let field = &editor.fields[i];
+    for (i, field) in editor
+        .fields
+        .iter()
+        .enumerate()
+        .take(field_index.saturating_add(1))
+        .skip(visible_start)
+    {
         if field.group != current_group {
             offset += 1;
             current_group = field.group;
